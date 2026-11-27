@@ -1,41 +1,21 @@
 
-import sqlite3
-from pathlib import Path
-from datetime import datetime
-
-import numpy as np
+import streamlit as st
 import pandas as pd
+import numpy as np
+import sqlite3
 import plotly.express as px
 import plotly.graph_objects as go
-import streamlit as st
+import urllib.request
+import json
+import io
+from pathlib import Path
+from datetime import date, datetime, timedelta
 
-# Optional libraries
-try:
-    import yfinance as yf
-except ImportError:
-    yf = None
-
-try:
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.platypus import (
-        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-    )
-    from reportlab.lib.styles import getSampleStyleSheet
-    PDF_AVAILABLE = True
-except ImportError:
-    PDF_AVAILABLE = False
-
-try:
-    from scipy import stats
-except ImportError:
-    stats = None
-
-
-# ==========================================================
+# ============================================================
 # QUANTINVEST | FINANCIAL INTELLIGENCE PLATFORM
-# Existing database is preserved. No database deletion.
-# ==========================================================
+# Fresh application: independent database, no old project data
+# All stored financial values are in PKR.
+# ============================================================
 
 st.set_page_config(
     page_title="QuantInvest | Financial Intelligence",
@@ -44,1183 +24,1490 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "quantinvest.db"
+APP_DIR = Path(__file__).resolve().parent
+DB_PATH = APP_DIR / "quantinvest_final.db"
+BASE_CURRENCY = "PKR"
 
-NAVY = "#142B4A"
-BLUE = "#2878B5"
-TEAL = "#159D9A"
-LIGHT_BG = "#F3F6FA"
-TEXT = "#24364B"
+# ------------------------------------------------------------
+# INTERNATIONAL CURRENCY LIST
+# ------------------------------------------------------------
 
+CURRENCIES = {
+    "AED": "UAE Dirham", "AFN": "Afghan Afghani",
+    "ALL": "Albanian Lek", "AMD": "Armenian Dram",
+    "ANG": "Netherlands Antillean Guilder", "AOA": "Angolan Kwanza",
+    "ARS": "Argentine Peso", "AUD": "Australian Dollar",
+    "AWG": "Aruban Florin", "AZN": "Azerbaijani Manat",
+    "BAM": "Bosnia-Herzegovina Convertible Mark",
+    "BBD": "Barbadian Dollar", "BDT": "Bangladeshi Taka",
+    "BGN": "Bulgarian Lev", "BHD": "Bahraini Dinar",
+    "BIF": "Burundian Franc", "BMD": "Bermudian Dollar",
+    "BND": "Brunei Dollar", "BOB": "Bolivian Boliviano",
+    "BRL": "Brazilian Real", "BSD": "Bahamian Dollar",
+    "BTN": "Bhutanese Ngultrum", "BWP": "Botswana Pula",
+    "BYN": "Belarusian Ruble", "BZD": "Belize Dollar",
+    "CAD": "Canadian Dollar", "CDF": "Congolese Franc",
+    "CHF": "Swiss Franc", "CLP": "Chilean Peso",
+    "CNY": "Chinese Yuan", "COP": "Colombian Peso",
+    "CRC": "Costa Rican Colón", "CUP": "Cuban Peso",
+    "CVE": "Cape Verdean Escudo", "CZK": "Czech Koruna",
+    "DJF": "Djiboutian Franc", "DKK": "Danish Krone",
+    "DOP": "Dominican Peso", "DZD": "Algerian Dinar",
+    "EGP": "Egyptian Pound", "ERN": "Eritrean Nakfa",
+    "ETB": "Ethiopian Birr", "EUR": "Euro",
+    "FJD": "Fijian Dollar", "FKP": "Falkland Islands Pound",
+    "GBP": "British Pound", "GEL": "Georgian Lari",
+    "GHS": "Ghanaian Cedi", "GIP": "Gibraltar Pound",
+    "GMD": "Gambian Dalasi", "GNF": "Guinean Franc",
+    "GTQ": "Guatemalan Quetzal", "GYD": "Guyanese Dollar",
+    "HKD": "Hong Kong Dollar", "HNL": "Honduran Lempira",
+    "HTG": "Haitian Gourde", "HUF": "Hungarian Forint",
+    "IDR": "Indonesian Rupiah", "ILS": "Israeli New Shekel",
+    "INR": "Indian Rupee", "IQD": "Iraqi Dinar",
+    "IRR": "Iranian Rial", "ISK": "Icelandic Krona",
+    "JMD": "Jamaican Dollar", "JOD": "Jordanian Dinar",
+    "JPY": "Japanese Yen", "KES": "Kenyan Shilling",
+    "KGS": "Kyrgyzstani Som", "KHR": "Cambodian Riel",
+    "KMF": "Comorian Franc", "KPW": "North Korean Won",
+    "KRW": "South Korean Won", "KWD": "Kuwaiti Dinar",
+    "KYD": "Cayman Islands Dollar", "KZT": "Kazakhstani Tenge",
+    "LAK": "Lao Kip", "LBP": "Lebanese Pound",
+    "LKR": "Sri Lankan Rupee", "LRD": "Liberian Dollar",
+    "LSL": "Lesotho Loti", "LYD": "Libyan Dinar",
+    "MAD": "Moroccan Dirham", "MDL": "Moldovan Leu",
+    "MGA": "Malagasy Ariary", "MKD": "Macedonian Denar",
+    "MMK": "Myanmar Kyat", "MNT": "Mongolian Tugrik",
+    "MOP": "Macanese Pataca", "MRU": "Mauritanian Ouguiya",
+    "MUR": "Mauritian Rupee", "MVR": "Maldivian Rufiyaa",
+    "MWK": "Malawian Kwacha", "MXN": "Mexican Peso",
+    "MYR": "Malaysian Ringgit", "MZN": "Mozambican Metical",
+    "NAD": "Namibian Dollar", "NGN": "Nigerian Naira",
+    "NIO": "Nicaraguan Córdoba", "NOK": "Norwegian Krone",
+    "NPR": "Nepalese Rupee", "NZD": "New Zealand Dollar",
+    "OMR": "Omani Rial", "PAB": "Panamanian Balboa",
+    "PEN": "Peruvian Sol", "PGK": "Papua New Guinean Kina",
+    "PHP": "Philippine Peso", "PKR": "Pakistani Rupee",
+    "PLN": "Polish Zloty", "PYG": "Paraguayan Guarani",
+    "QAR": "Qatari Riyal", "RON": "Romanian Leu",
+    "RSD": "Serbian Dinar", "RUB": "Russian Ruble",
+    "RWF": "Rwandan Franc", "SAR": "Saudi Riyal",
+    "SBD": "Solomon Islands Dollar", "SCR": "Seychellois Rupee",
+    "SDG": "Sudanese Pound", "SEK": "Swedish Krona",
+    "SGD": "Singapore Dollar", "SHP": "Saint Helena Pound",
+    "SLE": "Sierra Leonean Leone", "SLL": "Sierra Leonean Leone",
+    "SOS": "Somali Shilling", "SRD": "Surinamese Dollar",
+    "SSP": "South Sudanese Pound", "STN": "São Tomé Dobra",
+    "SYP": "Syrian Pound", "SZL": "Eswatini Lilangeni",
+    "THB": "Thai Baht", "TJS": "Tajikistani Somoni",
+    "TMT": "Turkmenistani Manat", "TND": "Tunisian Dinar",
+    "TOP": "Tongan Paʻanga", "TRY": "Turkish Lira",
+    "TTD": "Trinidad and Tobago Dollar", "TWD": "New Taiwan Dollar",
+    "TZS": "Tanzanian Shilling", "UAH": "Ukrainian Hryvnia",
+    "UGX": "Ugandan Shilling", "USD": "US Dollar",
+    "UYU": "Uruguayan Peso", "UZS": "Uzbekistani Som",
+    "VES": "Venezuelan Bolívar", "VND": "Vietnamese Dong",
+    "VUV": "Vanuatu Vatu", "WST": "Samoan Tala",
+    "XAF": "Central African CFA Franc",
+    "XCD": "East Caribbean Dollar",
+    "XOF": "West African CFA Franc",
+    "XPF": "CFP Franc", "YER": "Yemeni Rial",
+    "ZAR": "South African Rand", "ZMW": "Zambian Kwacha",
+    "ZWL": "Zimbabwean Dollar"
+}
 
-# ---------------------- DESIGN ----------------------------
+# ------------------------------------------------------------
+# DATABASE
+# ------------------------------------------------------------
 
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
-html, body, [class*="css"] {
-    font-family: 'Inter', sans-serif;
-}
-.stApp {
-    background: #F3F6FA;
-}
-[data-testid="stSidebar"] {
-    background: #142B4A;
-}
-[data-testid="stSidebar"] * {
-    color: white !important;
-}
-.main-title {
-    color: #142B4A;
-    font-size: 32px;
-    font-weight: 800;
-    margin-bottom: 2px;
-}
-.sub-title {
-    color: #66788D;
-    font-size: 14px;
-    margin-bottom: 24px;
-}
-.section-title {
-    color: #142B4A;
-    font-size: 21px;
-    font-weight: 750;
-    margin-top: 10px;
-}
-.kpi {
-    background: white;
-    border: 1px solid #E2E8F0;
-    border-radius: 13px;
-    padding: 18px;
-    box-shadow: 0 3px 12px rgba(20,43,74,0.04);
-    min-height: 110px;
-}
-.kpi-label {
-    color: #718096;
-    font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-}
-.kpi-value {
-    color: #142B4A;
-    font-size: 25px;
-    font-weight: 800;
-    margin-top: 9px;
-}
-.kpi-note {
-    color: #718096;
-    font-size: 12px;
-    margin-top: 4px;
-}
-div[data-testid="stMetric"] {
-    background: white;
-    padding: 14px;
-    border-radius: 12px;
-    border: 1px solid #E2E8F0;
-}
-.stButton > button {
-    background: #2878B5;
-    color: white;
-    border-radius: 8px;
-    border: none;
-    font-weight: 650;
-}
-.stButton > button:hover {
-    background: #142B4A;
-    color: white;
-}
-hr {
-    border-color: #DFE6EF;
-}
-</style>
-""", unsafe_allow_html=True)
-
-
-# ---------------------- DATABASE --------------------------
-
-def connect_db():
-    return sqlite3.connect(DB_PATH)
-
-
-def table_columns(conn, table):
-    return {
-        row[1]: row
-        for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-    }
-
-
-def ensure_column(conn, table, column, definition):
-    cols = table_columns(conn, table)
-    if column not in cols:
-        conn.execute(
-            f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
-        )
-
+def get_connection():
+    return sqlite3.connect(DB_PATH, check_same_thread=False)
 
 def initialize_database():
-    with connect_db() as conn:
-        conn.execute("""
+    with get_connection() as con:
+        cur = con.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                industry TEXT,
+                investment REAL,
+                revenue REAL,
+                expenses REAL,
+                growth REAL,
+                discount_rate REAL,
+                duration INTEGER,
+                created_at TEXT
+            )
+        """)
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS holdings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT,
-                company TEXT,
-                shares REAL DEFAULT 0,
-                avg_cost REAL DEFAULT 0,
-                current_price REAL DEFAULT 0,
-                sector TEXT,
-                asset_class TEXT
+                asset TEXT NOT NULL,
+                category TEXT,
+                quantity REAL,
+                purchase_price REAL,
+                current_price REAL,
+                created_at TEXT
             )
         """)
-
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS watchlist (
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS actuals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT,
-                company TEXT,
-                price REAL DEFAULT 0,
-                change_pct REAL DEFAULT 0
+                project_id INTEGER,
+                record_date TEXT,
+                income REAL,
+                expenses REAL,
+                notes TEXT
             )
         """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS cashflows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER,
+                period INTEGER,
+                amount REAL
+            )
+        """)
+        con.commit()
 
-        # Add missing standard columns without dropping existing data.
-        holding_columns = {
-            "ticker": "TEXT",
-            "company": "TEXT",
-            "shares": "REAL DEFAULT 0",
-            "avg_cost": "REAL DEFAULT 0",
-            "current_price": "REAL DEFAULT 0",
-            "sector": "TEXT",
-            "asset_class": "TEXT"
-        }
+def read_table(table):
+    with get_connection() as con:
+        return pd.read_sql_query(f"SELECT * FROM {table}", con)
 
-        watch_columns = {
-            "ticker": "TEXT",
-            "company": "TEXT",
-            "price": "REAL DEFAULT 0",
-            "change_pct": "REAL DEFAULT 0"
-        }
-
-        for col, definition in holding_columns.items():
-            ensure_column(conn, "holdings", col, definition)
-
-        for col, definition in watch_columns.items():
-            ensure_column(conn, "watchlist", col, definition)
-
-        # Copy common legacy column names into standard columns if needed.
-        aliases = {
-            "ticker": ["symbol", "stock", "security"],
-            "company": ["name", "company_name"],
-            "shares": ["quantity", "units"],
-            "avg_cost": ["average_cost", "purchase_price", "cost"],
-            "current_price": ["market_price", "price"],
-            "sector": ["industry"],
-            "asset_class": ["type"]
-        }
-
-        cols = table_columns(conn, "holdings")
-        for standard, alternatives in aliases.items():
-            for old in alternatives:
-                if old in cols:
-                    conn.execute(
-                        f"""
-                        UPDATE holdings
-                        SET {standard} = {old}
-                        WHERE ({standard} IS NULL OR {standard} = '')
-                        AND {old} IS NOT NULL
-                        """
-                    )
-                    break
-
-        watch_aliases = {
-            "ticker": ["symbol", "stock"],
-            "company": ["name", "company_name"],
-            "price": ["current_price", "market_price"],
-            "change_pct": ["change", "daily_change"]
-        }
-
-        cols = table_columns(conn, "watchlist")
-        for standard, alternatives in watch_aliases.items():
-            for old in alternatives:
-                if old in cols:
-                    conn.execute(
-                        f"""
-                        UPDATE watchlist
-                        SET {standard} = {old}
-                        WHERE ({standard} IS NULL OR {standard} = 0 OR {standard} = '')
-                        AND {old} IS NOT NULL
-                        """
-                    )
-                    break
-
-        count = conn.execute(
-            "SELECT COUNT(*) FROM holdings"
-        ).fetchone()[0]
-
-        if count == 0:
-            demo = [
-                ("AAPL", "Apple Inc.", 10, 175, 190, "Technology", "Equities"),
-                ("MSFT", "Microsoft Corp.", 8, 350, 420, "Technology", "Equities"),
-                ("NVDA", "NVIDIA Corp.", 5, 700, 900, "Technology", "Equities"),
-                ("AMZN", "Amazon.com Inc.", 7, 160, 185, "Consumer", "Equities"),
-                ("TSLA", "Tesla Inc.", 4, 220, 200, "Automotive", "Equities")
-            ]
-            conn.executemany("""
-                INSERT INTO holdings
-                (ticker, company, shares, avg_cost, current_price, sector, asset_class)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, demo)
-
-        watch_count = conn.execute(
-            "SELECT COUNT(*) FROM watchlist"
-        ).fetchone()[0]
-
-        if watch_count == 0:
-            watch_demo = [
-                ("AAPL", "Apple Inc.", 190, 1.25),
-                ("MSFT", "Microsoft Corp.", 420, 0.85),
-                ("NVDA", "NVIDIA Corp.", 900, 2.10),
-                ("AMZN", "Amazon.com Inc.", 185, -0.45),
-                ("TSLA", "Tesla Inc.", 200, -1.20)
-            ]
-            conn.executemany("""
-                INSERT INTO watchlist (ticker, company, price, change_pct)
-                VALUES (?, ?, ?, ?)
-            """, watch_demo)
-
+def execute_sql(query, values=()):
+    with get_connection() as con:
+        con.execute(query, values)
+        con.commit()
 
 initialize_database()
 
+# ------------------------------------------------------------
+# DEMONSTRATION DATA
+# Clearly labelled sample records; only inserted into new DB.
+# ------------------------------------------------------------
 
-# ---------------------- DATA FUNCTIONS -------------------
+def seed_demo_data():
+    with get_connection() as con:
+        count = con.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        if count == 0:
+            demo_projects = [
+                ("Solar Energy Venture", "Energy", 5000000, 2400000,
+                 1250000, 12, 15, 5, datetime.now().isoformat()),
+                ("Retail Expansion", "Retail", 2500000, 1500000,
+                 900000, 10, 14, 4, datetime.now().isoformat()),
+                ("Technology Startup", "Technology", 4000000, 2200000,
+                 1300000, 18, 16, 5, datetime.now().isoformat())
+            ]
+            con.executemany("""
+                INSERT INTO projects
+                (name,industry,investment,revenue,expenses,growth,
+                 discount_rate,duration,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+            """, demo_projects)
 
-def load_holdings():
-    with connect_db() as conn:
-        df = pd.read_sql_query("SELECT * FROM holdings", conn)
+        count = con.execute("SELECT COUNT(*) FROM holdings").fetchone()[0]
+        if count == 0:
+            demo_holdings = [
+                ("Apple", "Equity", 10, 170, 190, datetime.now().isoformat()),
+                ("Microsoft", "Equity", 8, 350, 410, datetime.now().isoformat()),
+                ("Gold", "Commodity", 5, 20000, 22500, datetime.now().isoformat()),
+                ("Government Bonds", "Fixed Income", 20, 1000, 1040,
+                 datetime.now().isoformat())
+            ]
+            con.executemany("""
+                INSERT INTO holdings
+                (asset,category,quantity,purchase_price,current_price,created_at)
+                VALUES (?,?,?,?,?,?)
+            """, demo_holdings)
+        con.commit()
 
-    for col, default in {
-        "ticker": "",
-        "company": "",
-        "shares": 0,
-        "avg_cost": 0,
-        "current_price": 0,
-        "sector": "Unclassified",
-        "asset_class": "Equities"
-    }.items():
-        if col not in df.columns:
-            df[col] = default
+seed_demo_data()
 
-    for col in ["shares", "avg_cost", "current_price"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+# ------------------------------------------------------------
+# EXCHANGE RATES
+# API provides units of selected currency per 1 PKR.
+# No invented fallback exchange rates.
+# ------------------------------------------------------------
 
-    df["ticker"] = df["ticker"].fillna("").astype(str)
-    df["company"] = df["company"].fillna("").astype(str)
-    df["sector"] = df["sector"].fillna("Unclassified")
-    df["asset_class"] = df["asset_class"].fillna("Equities")
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_rates():
+    url = "https://open.er-api.com/v6/latest/PKR"
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "QuantInvest/1.0"}
+        )
+        with urllib.request.urlopen(request, timeout=8) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        if payload.get("result") == "success":
+            return payload.get("rates", {}), payload.get("time_last_update_utc", "")
+    except Exception:
+        pass
+    return {}, ""
 
-    df["invested"] = df["shares"] * df["avg_cost"]
-    df["market_value"] = df["shares"] * df["current_price"]
-    df["gain_loss"] = df["market_value"] - df["invested"]
-    df["return_pct"] = np.where(
-        df["invested"] != 0,
-        df["gain_loss"] / df["invested"] * 100,
-        0
+rates, rate_timestamp = fetch_rates()
+
+# ------------------------------------------------------------
+# FINANCIAL FUNCTIONS
+# ------------------------------------------------------------
+
+def to_base(amount, currency):
+    if currency == BASE_CURRENCY:
+        return float(amount)
+    rate = rates.get(currency)
+    if not rate:
+        return None
+    return float(amount) / float(rate)
+
+def from_base(amount):
+    if selected_currency == BASE_CURRENCY:
+        return float(amount)
+    rate = rates.get(selected_currency)
+    if not rate:
+        return None
+    return float(amount) * float(rate)
+
+def money(amount):
+    converted = from_base(amount)
+    if converted is None:
+        return f"Rate unavailable ({selected_currency})"
+    return f"{selected_currency} {converted:,.2f}"
+
+def display_amount(amount):
+    """Convert a stored PKR amount into the selected display currency."""
+    converted = from_base(amount)
+    return float(converted) if converted is not None else np.nan
+
+def display_frame(frame, columns):
+    """Return a copy with selected financial columns in display currency."""
+    result = frame.copy()
+    for column in columns:
+        if column in result.columns:
+            result[column] = result[column].apply(display_amount)
+    return result
+
+def npv(rate, cashflows):
+    return sum(cf / ((1 + rate) ** i) for i, cf in enumerate(cashflows))
+
+def calculate_irr(cashflows):
+    try:
+        if not (any(x < 0 for x in cashflows)
+                and any(x > 0 for x in cashflows)):
+            return None
+        low, high = -0.99, 10.0
+        for _ in range(200):
+            mid = (low + high) / 2
+            value = npv(mid, cashflows)
+            if abs(value) < 0.000001:
+                return mid
+            if value > 0:
+                low = mid
+            else:
+                high = mid
+        return mid
+    except Exception:
+        return None
+
+def feasibility_metrics(investment, revenue, expenses, discount, years):
+    annual_profit = revenue - expenses
+    flows = [-investment] + [annual_profit] * years
+    project_npv = npv(discount / 100, flows)
+    irr = calculate_irr(flows)
+    pi = (project_npv + investment) / investment if investment else 0
+    payback = investment / annual_profit if annual_profit > 0 else None
+    return project_npv, irr, pi, payback, annual_profit
+
+def style_chart(fig):
+    fig.update_layout(
+        template="plotly_dark" if st.session_state.theme == "Dark" else "plotly_white",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Arial", size=13),
+        margin=dict(l=20, r=20, t=45, b=20),
+        legend_title_text=""
     )
-    return df
+    return fig
 
+# ------------------------------------------------------------
+# VISUAL DESIGN
+# ------------------------------------------------------------
 
-def save_holdings(df):
-    required = [
-        "ticker", "company", "shares", "avg_cost",
-        "current_price", "sector", "asset_class"
-    ]
+if "theme" not in st.session_state:
+    st.session_state.theme = "Dark"
 
-    with connect_db() as conn:
-        cols = table_columns(conn, "holdings")
-        conn.execute("DELETE FROM holdings")
+dark = st.session_state.theme == "Dark"
+bg = "#0B1220" if dark else "#F3F6FC"
+panel = "#131F33" if dark else "#FFFFFF"
+text_color = "#F1F5F9" if dark else "#172033"
+muted = "#9BAAC0" if dark else "#667085"
 
-        for _, row in df.iterrows():
-            values = {
-                "ticker": str(row.get("ticker", "")),
-                "company": str(row.get("company", "")),
-                "shares": float(row.get("shares", 0) or 0),
-                "avg_cost": float(row.get("avg_cost", 0) or 0),
-                "current_price": float(row.get("current_price", 0) or 0),
-                "sector": str(row.get("sector", "Unclassified")),
-                "asset_class": str(row.get("asset_class", "Equities"))
-            }
+st.markdown(f"""
+<style>
+.stApp {{
+    background: {bg};
+    color: {text_color};
+}}
+[data-testid="stSidebar"] {{
+    background: {panel};
+    border-right: 1px solid {"#26364D" if dark else "#E4E9F2"};
+}}
+h1, h2, h3 {{
+    color: {text_color} !important;
+    font-weight: 750 !important;
+}}
+p, label, span, div {{
+    font-family: Arial, sans-serif;
+}}
+div[data-testid="stMetric"] {{
+    background: {panel};
+    border: 1px solid {"#26364D" if dark else "#E4E9F2"};
+    border-radius: 13px;
+    padding: 13px 14px;
+    min-width: 0;
+}}
+div[data-testid="stMetricValue"] {{
+    color: {text_color} !important;
+    font-weight: 750;
+    font-size: clamp(0.95rem, 1.55vw, 1.45rem) !important;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}}
+div[data-testid="stMetricLabel"] {{
+    color: {text_color} !important;
+    font-weight: 650 !important;
+}}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"],
+[data-testid="stSidebar"] label,
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span {{
+    color: {"#F1F5F9" if dark else "#172033"} !important;
+    opacity: 1 !important;
+}}
+[data-testid="stSidebar"] [role="radiogroup"] label,
+[data-testid="stSidebar"] [role="radiogroup"] label p {{
+    color: {"#F1F5F9" if dark else "#172033"} !important;
+    font-weight: 600 !important;
+}}
+.stButton > button {{
+    border-radius: 9px;
+    font-weight: 650;
+    min-height: 42px;
+}}
+div[data-testid="stDataFrame"] {{
+    border: 1px solid {"#26364D" if dark else "#E4E9F2"};
+    border-radius: 10px;
+}}
+.small-muted {{
+    color: {muted};
+    font-size: 13px;
+}}
+.hero {{
+    padding: 22px 24px;
+    border-radius: 16px;
+    background: linear-gradient(115deg, #142B4D, #263D68, #174A59);
+    color: white;
+    margin-bottom: 18px;
+}}
+.hero h1 {{ color: white !important; margin-bottom: 4px; }}
+.hero p {{ color: #D6E4F5; margin: 0; }}
 
-            insert_data = {}
-            for col, info in cols.items():
-                if col in values:
-                    insert_data[col] = values[col]
-                elif col == "id" or info[5] is not None or info[3] == 0:
-                    continue
-                else:
-                    insert_data[col] = ""
+/* High-contrast dashboard and reliable KPI wrapping */
+[data-testid="stSidebar"] ,
+[data-testid="stSidebar"] * {{
+    color: #F1F5F9 !important;
+    opacity: 1 !important;
+}}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
+[data-testid="stSidebar"] [data-testid="stRadio"] label,
+[data-testid="stSidebar"] [data-testid="stRadio"] label p,
+[data-testid="stSidebar"] [data-testid="stSelectbox"] label,
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{
+    color: #EAF1FB !important;
+    opacity: 1 !important;
+    font-weight: 600 !important;
+}}
+[data-testid="stSidebar"] [data-testid="stRadio"] label p {{
+    font-size: 0.96rem !important;
+}}
+[data-testid="stMetric"] {{
+    min-width: 0 !important;
+    overflow: visible !important;
+}}
+[data-testid="stMetricLabel"],
+[data-testid="stMetricLabel"] * {{
+    color: #C8D5E6 !important;
+    opacity: 1 !important;
+    font-size: 0.88rem !important;
+    font-weight: 650 !important;
+    line-height: 1.25 !important;
+    white-space: normal !important;
+}}
+[data-testid="stMetricValue"],
+[data-testid="stMetricValue"] *,
+[data-testid="stMetricValue"] p {{
+    color: #F8FAFC !important;
+    font-size: clamp(0.88rem, 1.05vw, 1.12rem) !important;
+    font-weight: 750 !important;
+    line-height: 1.3 !important;
+    letter-spacing: -0.025em !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    overflow-wrap: anywhere !important;
+    word-break: normal !important;
+}}
+[data-testid="stMetric"] [data-testid="stMetricValue"] {{
+    display: block !important;
+    width: 100% !important;
+}}
+[data-testid="stCaptionContainer"] p,
+.stCaption {{
+    color: #AEBBD0 !important;
+    opacity: 1 !important;
+}}
+[data-testid="stToolbar"] {{
+    background: transparent !important;
+}}
 
-            names = list(insert_data.keys())
-            placeholders = ", ".join(["?"] * len(names))
-            sql = (
-                f"INSERT INTO holdings ({', '.join(names)}) "
-                f"VALUES ({placeholders})"
-            )
-            conn.execute(sql, [insert_data[n] for n in names])
+</style>
+""", unsafe_allow_html=True)
 
-
-def load_watchlist():
-    with connect_db() as conn:
-        df = pd.read_sql_query("SELECT * FROM watchlist", conn)
-
-    for col, default in {
-        "ticker": "", "company": "", "price": 0, "change_pct": 0
-    }.items():
-        if col not in df.columns:
-            df[col] = default
-
-    df["price"] = pd.to_numeric(df["price"], errors="coerce").fillna(0)
-    df["change_pct"] = pd.to_numeric(
-        df["change_pct"], errors="coerce"
-    ).fillna(0)
-    return df
-
-
-def money(value):
-    return f"${value:,.2f}"
-
-
-def kpi_card(label, value, note=""):
-    st.markdown(
-        f"""
-        <div class="kpi">
-            <div class="kpi-label">{label}</div>
-            <div class="kpi-value">{value}</div>
-            <div class="kpi-note">{note}</div>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-
-
-def get_market_prices(tickers):
-    if yf is None:
-        return {}
-
-    prices = {}
-    for ticker in tickers:
-        try:
-            data = yf.Ticker(ticker).history(period="5d")
-            if not data.empty:
-                prices[ticker] = float(data["Close"].dropna().iloc[-1])
-        except Exception:
-            continue
-    return prices
-
-
-def make_excel(df):
-    import io
-    output = io.BytesIO()
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="Portfolio")
-    return output.getvalue()
-
-
-def make_pdf(df, total_value, invested, gain):
-    import io
-    output = io.BytesIO()
-
-    doc = SimpleDocTemplate(
-        output,
-        pagesize=landscape(A4),
-        rightMargin=25,
-        leftMargin=25,
-        topMargin=25,
-        bottomMargin=25
-    )
-
-    styles = getSampleStyleSheet()
-    story = [
-        Paragraph("QUANTINVEST | Portfolio Report", styles["Title"]),
-        Spacer(1, 10),
-        Paragraph(
-            f"Generated: {datetime.now().strftime('%d %B %Y, %H:%M')}",
-            styles["Normal"]
-        ),
-        Spacer(1, 12),
-        Paragraph(
-            f"Portfolio Value: {money(total_value)} | "
-            f"Invested Capital: {money(invested)} | "
-            f"Gain/Loss: {money(gain)}",
-            styles["Heading2"]
-        ),
-        Spacer(1, 15)
-    ]
-
-    columns = [
-        "ticker", "company", "shares", "avg_cost",
-        "current_price", "market_value", "gain_loss", "return_pct"
-    ]
-    table_df = df[columns].copy()
-    data = [[
-        "Ticker", "Company", "Shares", "Avg Cost",
-        "Current Price", "Market Value", "Gain/Loss", "Return %"
-    ]]
-
-    for _, row in table_df.iterrows():
-        data.append([
-            str(row["ticker"]),
-            str(row["company"])[:25],
-            f"{row['shares']:,.2f}",
-            f"${row['avg_cost']:,.2f}",
-            f"${row['current_price']:,.2f}",
-            f"${row['market_value']:,.2f}",
-            f"${row['gain_loss']:,.2f}",
-            f"{row['return_pct']:,.2f}%"
-        ])
-
-    table = Table(data, repeatRows=1)
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(NAVY)),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D9E2EC")),
-        ("PADDING", (0, 0), (-1, -1), 7),
-        ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [
-            colors.white, colors.HexColor("#F1F5F9")
-        ])
-    ]))
-    story.append(table)
-    doc.build(story)
-    return output.getvalue()
-
-
-# ---------------------- SIDEBAR ---------------------------
+# ------------------------------------------------------------
+# SIDEBAR
+# ------------------------------------------------------------
 
 with st.sidebar:
-    st.markdown("## 📊 QUANTINVEST")
-    st.caption("FINANCIAL INTELLIGENCE PLATFORM")
+    st.markdown("## 📊 QuantInvest")
+    st.caption("Financial Intelligence Platform")
     st.divider()
 
     page = st.radio(
-        "NAVIGATION",
+        "WORKSPACE",
         [
-            "Executive Overview",
-            "Portfolio Analytics",
-            "Market Watch",
-            "Risk Analytics",
-            "Investment Research",
-            "Reports",
+            "Executive Dashboard",
+            "Business Feasibility",
+            "Cash Flow Forecast",
+            "Scenario & Sensitivity",
+            "Investment Comparison",
+            "Portfolio Management",
+            "Project Performance",
+            "Financial Reports",
             "Settings"
         ]
     )
 
     st.divider()
-    st.caption("QuantInvest | Academic Project")
-    st.caption("Data may include illustrative sample values.")
+    st.markdown("### 🌍 Display Currency")
 
-
-# ---------------------- MAIN DATA -------------------------
-
-df = load_holdings()
-watch = load_watchlist()
-
-total_value = df["market_value"].sum()
-invested = df["invested"].sum()
-gain = total_value - invested
-return_pct = (gain / invested * 100) if invested else 0
-asset_count = len(df)
-
-
-# ==========================================================
-# 1. EXECUTIVE OVERVIEW
-# ==========================================================
-
-if page == "Executive Overview":
-
-    st.markdown('<div class="main-title">Executive Overview</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Your portfolio at a glance | '
-        'Financial Intelligence Dashboard</div>',
-        unsafe_allow_html=True
+    priority_currencies = [
+        "PKR", "USD", "AED", "SAR", "QAR", "KWD", "BHD", "OMR",
+        "GBP", "EUR", "INR", "CNY", "CAD", "AUD", "JPY"
+    ]
+    currency_options = priority_currencies + sorted(
+        code for code in CURRENCIES if code not in priority_currencies
+    )
+    selected_currency = st.selectbox(
+        "Choose currency",
+        currency_options,
+        index=currency_options.index("PKR"),
+        format_func=lambda code: f"{code} — {CURRENCIES[code]}",
+        key="currency_selector"
     )
 
-    st.caption(
-        f"Last dashboard update: {datetime.now().strftime('%d %b %Y, %H:%M')}"
+    if selected_currency != "PKR" and selected_currency not in rates:
+        st.warning(
+            "A live exchange rate for this currency is currently unavailable. "
+            "Displayed conversions are disabled until a rate is available."
+        )
+    elif rate_timestamp:
+        st.caption(f"Rate data updated: {rate_timestamp}")
+
+    st.divider()
+    st.session_state.theme = st.selectbox(
+        "Appearance", ["Dark", "Light"],
+        index=0 if st.session_state.theme == "Dark" else 1
     )
+    st.caption("QuantInvest | Demo Edition")
+
+# ------------------------------------------------------------
+# LOAD DATA
+# ------------------------------------------------------------
+
+projects = read_table("projects")
+holdings = read_table("holdings")
+actuals = read_table("actuals")
+
+total_investment = projects["investment"].sum() if not projects.empty else 0
+total_revenue = projects["revenue"].sum() if not projects.empty else 0
+total_expenses = projects["expenses"].sum() if not projects.empty else 0
+total_profit = total_revenue - total_expenses
+
+portfolio_value = (
+    (holdings["quantity"] * holdings["current_price"]).sum()
+    if not holdings.empty else 0
+)
+portfolio_cost = (
+    (holdings["quantity"] * holdings["purchase_price"]).sum()
+    if not holdings.empty else 0
+)
+portfolio_gain = portfolio_value - portfolio_cost
+
+# ------------------------------------------------------------
+# PAGE HEADER
+# ------------------------------------------------------------
+
+st.markdown("""
+<div class="hero">
+    <h1>QuantInvest</h1>
+    <p>Integrated Business Investment & Portfolio Intelligence System</p>
+</div>
+""", unsafe_allow_html=True)
+
+st.caption(
+    f"Workspace: {page}  |  All displayed financial amounts: {selected_currency}"
+)
+
+# ============================================================
+# 1. EXECUTIVE DASHBOARD
+# ============================================================
+
+if page == "Executive Dashboard":
+    st.subheader("Executive Overview")
+    st.caption("A consolidated view of projects, investments and portfolio performance.")
 
     c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        kpi_card("Portfolio Value", money(total_value), "Current recorded value")
-    with c2:
-        kpi_card("Invested Capital", money(invested), "Recorded purchase cost")
-    with c3:
-        kpi_card("Net Gain / Loss", money(gain), f"{return_pct:.2f}% return")
-    with c4:
-        kpi_card("Total Assets", str(asset_count), "Holdings in database")
+    c1.metric("Total Project Investment", money(total_investment))
+    c2.metric("Projected Revenue", money(total_revenue))
+    c3.metric("Projected Net Profit", money(total_profit))
+    c4.metric("Portfolio Value", money(portfolio_value))
 
-    st.markdown('<div class="section-title">Portfolio Composition</div>',
-                unsafe_allow_html=True)
-
-    left, right = st.columns([1.1, 1])
-
-    with left:
-        if not df.empty and total_value > 0:
-            allocation = df.groupby("sector", as_index=False)[
-                "market_value"
-            ].sum()
-            fig = px.pie(
-                allocation,
-                names="sector",
-                values="market_value",
-                hole=0.62,
-                title="Asset Allocation by Sector"
-            )
-            fig.update_layout(
-                paper_bgcolor="white",
-                plot_bgcolor="white",
-                legend_title="Sector"
-            )
-            st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("Add holdings to view portfolio allocation.")
-
-    with right:
-        if not df.empty:
-            chart_df = df.sort_values("market_value", ascending=True)
-            fig = px.bar(
-                chart_df,
-                x="market_value",
-                y="ticker",
-                orientation="h",
-                title="Holding Market Values",
-                text_auto=".2s"
-            )
-            fig.update_layout(
-                paper_bgcolor="white",
-                plot_bgcolor="white",
-                xaxis_title="Market Value ($)",
-                yaxis_title=""
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown('<div class="section-title">Portfolio Snapshot</div>',
-                unsafe_allow_html=True)
-
-    display_cols = [
-        "ticker", "company", "shares", "current_price",
-        "market_value", "gain_loss", "return_pct"
-    ]
-    st.dataframe(
-        df[display_cols].rename(columns={
-            "ticker": "Ticker",
-            "company": "Company",
-            "shares": "Shares",
-            "current_price": "Current Price",
-            "market_value": "Market Value",
-            "gain_loss": "Gain / Loss",
-            "return_pct": "Return %"
-        }),
-        use_container_width=True,
-        hide_index=True
-    )
-
-    st.info(
-        "Data note: portfolio values are calculated from prices stored in "
-        "your database. They are not automatically live unless you refresh "
-        "market prices in Market Watch."
-    )
-
-
-# ==========================================================
-# 2. PORTFOLIO ANALYTICS
-# ==========================================================
-
-elif page == "Portfolio Analytics":
-
-    st.markdown('<div class="main-title">Portfolio Analytics</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Holdings, performance and allocation analysis</div>',
-        unsafe_allow_html=True
-    )
-
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        kpi_card("Market Value", money(total_value))
-    with c2:
-        kpi_card("Cost Basis", money(invested))
-    with c3:
-        kpi_card("Unrealized P/L", money(gain))
-    with c4:
-        kpi_card("Portfolio Return", f"{return_pct:.2f}%")
-
-    st.markdown("### Holdings Management")
-    st.caption("Edit the table and click Save Changes to update the database.")
-
-    editable_cols = [
-        "ticker", "company", "shares", "avg_cost",
-        "current_price", "sector", "asset_class"
-    ]
-
-    edited = st.data_editor(
-        df[editable_cols],
-        use_container_width=True,
-        num_rows="dynamic",
-        hide_index=True,
-        column_config={
-            "ticker": st.column_config.TextColumn("Ticker"),
-            "company": st.column_config.TextColumn("Company"),
-            "shares": st.column_config.NumberColumn("Shares", min_value=0),
-            "avg_cost": st.column_config.NumberColumn("Average Cost", min_value=0),
-            "current_price": st.column_config.NumberColumn("Current Price", min_value=0),
-            "sector": st.column_config.TextColumn("Sector"),
-            "asset_class": st.column_config.SelectboxColumn(
-                "Asset Class",
-                options=["Equities", "Bonds", "ETF", "Cash", "Other"]
-            )
-        }
-    )
-
-    if st.button("💾 Save Portfolio Changes"):
-        try:
-            edited = edited.copy()
-            for col in ["shares", "avg_cost", "current_price"]:
-                edited[col] = pd.to_numeric(
-                    edited[col], errors="coerce"
-                ).fillna(0).clip(lower=0)
-
-            edited["ticker"] = edited["ticker"].fillna("").astype(str).str.upper()
-            edited = edited[edited["ticker"].str.strip() != ""]
-
-            save_holdings(edited)
-            st.success("Portfolio changes saved successfully.")
-            st.rerun()
-        except Exception as e:
-            st.error(f"Unable to save changes: {e}")
+    c5, c6, c7 = st.columns(3)
+    c5.metric("Portfolio Gain / Loss", money(portfolio_gain))
+    c6.metric("Active Projects", len(projects))
+    c7.metric("Portfolio Assets", len(holdings))
 
     st.divider()
     left, right = st.columns(2)
 
     with left:
-        if not df.empty and total_value > 0:
-            sector_df = df.groupby("sector", as_index=False)[
-                "market_value"
-            ].sum()
-            fig = px.pie(
-                sector_df, names="sector", values="market_value",
-                hole=0.5, title="Sector Allocation"
-            )
-            st.plotly_chart(fig, use_container_width=True)
+        st.markdown("#### Project Investment Allocation")
+        if not projects.empty:
+            chart_projects = display_frame(projects, ["investment"])
+            if chart_projects["investment"].notna().all():
+                fig = px.pie(
+                    chart_projects, names="name", values="investment",
+                    hole=0.55, title=f"Investment distribution ({selected_currency})"
+                )
+                st.plotly_chart(style_chart(fig), use_container_width=True)
+            else:
+                st.warning("Chart conversion is unavailable for this currency.")
+        else:
+            st.info("Add a project to see investment allocation.")
 
     with right:
-        if not df.empty:
-            fig = px.bar(
-                df,
-                x="ticker",
-                y="gain_loss",
-                color="gain_loss",
-                title="Profit / Loss by Holding",
-                labels={"gain_loss": "Gain / Loss ($)", "ticker": "Ticker"}
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("### Portfolio Concentration")
-    if total_value > 0 and not df.empty:
-        concentration = df.copy()
-        concentration["weight_pct"] = (
-            concentration["market_value"] / total_value * 100
-        )
-        top_weight = concentration["weight_pct"].max()
-        hhi = (concentration["weight_pct"] ** 2).sum()
-
-        a, b = st.columns(2)
-        a.metric("Largest Holding Weight", f"{top_weight:.2f}%")
-        b.metric("Concentration Index (HHI)", f"{hhi:.2f}")
-
-        st.caption(
-            "HHI is the sum of squared portfolio weights expressed in "
-            "percentage points. It is a concentration indicator, not a "
-            "complete risk assessment."
-        )
-
-
-# ==========================================================
-# 3. MARKET WATCH
-# ==========================================================
-
-elif page == "Market Watch":
-
-    st.markdown('<div class="main-title">Market Watch</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Monitor selected securities and market prices</div>',
-        unsafe_allow_html=True
-    )
-
-    st.warning(
-        "Prices already stored in your database may be sample values. "
-        "Use Refresh Live Prices to request recent Yahoo Finance prices."
-    )
-
-    if st.button("🔄 Refresh Live Prices"):
-        if yf is None:
-            st.error("yfinance is not installed. Install it using pip install yfinance.")
+        st.markdown("#### Project Revenue vs Expenses")
+        if not projects.empty:
+            chart_projects = display_frame(projects, ["revenue", "expenses"])
+            if chart_projects[["revenue", "expenses"]].notna().all().all():
+                chart_data = chart_projects.melt(
+                    id_vars="name",
+                    value_vars=["revenue", "expenses"],
+                    var_name="Metric", value_name="Amount"
+                )
+                fig = px.bar(
+                    chart_data, x="name", y="Amount", color="Metric",
+                    barmode="group",
+                    title=f"Projected financial performance ({selected_currency})"
+                )
+                st.plotly_chart(style_chart(fig), use_container_width=True)
+            else:
+                st.warning("Chart conversion is unavailable for this currency.")
         else:
-            with st.spinner("Fetching recent market prices..."):
-                prices = get_market_prices(watch["ticker"].dropna().tolist())
-                holding_prices = get_market_prices(df["ticker"].dropna().tolist())
+            st.info("Project data will appear here.")
 
-                try:
-                    with connect_db() as conn:
-                        for ticker, price in prices.items():
-                            conn.execute(
-                                "UPDATE watchlist SET price=? WHERE ticker=?",
-                                (price, ticker)
-                            )
-                        for ticker, price in holding_prices.items():
-                            conn.execute(
-                                "UPDATE holdings SET current_price=? WHERE ticker=?",
-                                (price, ticker)
-                            )
-                    st.success(
-                        f"Updated {len(prices)} watchlist prices and "
-                        f"{len(holding_prices)} holding prices."
-                    )
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Price update failed: {e}")
+    st.markdown("#### Project Summary")
+    if not projects.empty:
+        display = projects[[
+            "name", "industry", "investment", "revenue", "expenses"
+        ]].copy()
+        for col in ["investment", "revenue", "expenses"]:
+            display[col] = display[col].apply(money)
+        st.dataframe(display, use_container_width=True, hide_index=True)
 
-    watch = load_watchlist()
+    st.info(
+        "Demonstration data is included so you can preview the dashboard. "
+        "Replace it with your own project and portfolio records."
+    )
 
-    if not watch.empty:
+# ============================================================
+# 2. BUSINESS FEASIBILITY ANALYZER
+# ============================================================
+
+elif page == "Business Feasibility":
+    st.subheader("Business Feasibility Analyzer")
+    st.write("Evaluate a business idea using core investment appraisal methods.")
+
+    with st.form("feasibility_form"):
+        name = st.text_input("Business / Project Name")
+        industry = st.selectbox(
+            "Industry",
+            ["Technology", "Energy", "Retail", "Manufacturing",
+             "Real Estate", "Healthcare", "Agriculture", "Other"]
+        )
+        a, b = st.columns(2)
+        investment_input = a.number_input(
+            f"Initial Investment ({selected_currency})",
+            min_value=0.0, value=100000.0, step=1000.0
+        )
+        revenue_input = b.number_input(
+            f"Expected Annual Revenue ({selected_currency})",
+            min_value=0.0, value=80000.0, step=1000.0
+        )
+        c, d, e = st.columns(3)
+        expenses_input = c.number_input(
+            f"Annual Expenses ({selected_currency})",
+            min_value=0.0, value=40000.0, step=1000.0
+        )
+        growth = d.number_input("Annual Revenue Growth (%)", 0.0, 100.0, 10.0)
+        discount = e.number_input("Discount Rate (%)", 0.0, 100.0, 12.0)
+        years = st.slider("Project Duration (years)", 1, 20, 5)
+
+        submitted = st.form_submit_button("Calculate Feasibility", type="primary")
+
+    if submitted:
+        investment = to_base(investment_input, selected_currency)
+        revenue = to_base(revenue_input, selected_currency)
+        expenses = to_base(expenses_input, selected_currency)
+
+        if not name.strip():
+            st.error("Please enter a project name.")
+        elif None in (investment, revenue, expenses):
+            st.error("Cannot calculate: live conversion rate is unavailable.")
+        elif investment <= 0:
+            st.error("Initial investment must be greater than zero.")
+        else:
+            result = feasibility_metrics(
+                investment, revenue, expenses, discount, years
+            )
+            project_npv, irr, pi, payback, annual_profit = result
+
+            execute_sql("""
+                INSERT INTO projects
+                (name,industry,investment,revenue,expenses,growth,
+                 discount_rate,duration,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+            """, (
+                name.strip(), industry, investment, revenue, expenses,
+                growth, discount, years, datetime.now().isoformat()
+            ))
+
+            st.success("Feasibility analysis calculated and project saved.")
+            x1, x2, x3, x4 = st.columns(4)
+            x1.metric("NPV", money(project_npv))
+            x2.metric("IRR", f"{irr * 100:.2f}%" if irr is not None else "N/A")
+            x3.metric("Profitability Index", f"{pi:.2f}")
+            x4.metric(
+                "Payback Period",
+                f"{payback:.2f} years" if payback is not None else "N/A"
+            )
+            st.metric("Estimated Annual Operating Profit", money(annual_profit))
+
+            if project_npv > 0 and irr is not None and irr * 100 > discount:
+                st.success("The project passes these selected financial tests.")
+            else:
+                st.warning(
+                    "The project does not pass all selected financial tests. "
+                    "Review the assumptions before making a decision."
+                )
+
+            st.caption(
+                "NPV and IRR use a simplified constant annual operating cash flow. "
+                "Taxes, working capital, depreciation and terminal value are not included."
+            )
+
+    st.divider()
+    st.markdown("#### Saved Projects")
+    if not projects.empty:
+        saved_display = projects[[
+            "id", "name", "industry", "investment", "revenue",
+            "expenses", "duration"
+        ]].copy()
+        for col in ["investment", "revenue", "expenses"]:
+            saved_display[col] = saved_display[col].apply(money)
+        st.dataframe(saved_display, use_container_width=True, hide_index=True)
+
+# ============================================================
+# 3. CASH FLOW FORECASTING
+# ============================================================
+
+elif page == "Cash Flow Forecast":
+    st.subheader("Cash Flow Forecasting")
+    if projects.empty:
+        st.info("Create a project in Business Feasibility first.")
+    else:
+        project_name = st.selectbox("Select project", projects["name"].tolist())
+        project = projects[projects["name"] == project_name].iloc[0]
+
+        start_year = st.number_input(
+            "Forecast starting year", min_value=2020,
+            max_value=2100, value=date.today().year
+        )
+        periods = st.slider("Forecast periods", 1, 15, int(project["duration"]))
+        growth_rate = st.slider(
+            "Revenue growth assumption (%)", 0, 50,
+            int(project["growth"])
+        )
+        expense_growth = st.slider("Expense growth assumption (%)", 0, 50, 5)
+
+        forecast_rows = []
+        revenue = float(project["revenue"])
+        expense = float(project["expenses"])
+
+        for year in range(periods):
+            if year > 0:
+                revenue *= 1 + growth_rate / 100
+                expense *= 1 + expense_growth / 100
+            forecast_rows.append({
+                "Year": int(start_year) + year,
+                "Revenue": revenue,
+                "Expenses": expense,
+                "Net Cash Flow": revenue - expense
+            })
+
+        forecast = pd.DataFrame(forecast_rows)
+        forecast_display = display_frame(
+            forecast, ["Revenue", "Expenses", "Net Cash Flow"]
+        )
         st.dataframe(
-            watch[["ticker", "company", "price", "change_pct"]].rename(
-                columns={
-                    "ticker": "Ticker",
-                    "company": "Company",
-                    "price": "Price ($)",
-                    "change_pct": "Daily Change (%)"
-                }
-            ),
+            forecast_display.style.format({
+                "Revenue": "{:,.2f}",
+                "Expenses": "{:,.2f}",
+                "Net Cash Flow": "{:,.2f}"
+            }),
             use_container_width=True,
             hide_index=True
         )
 
-        fig = px.bar(
-            watch,
-            x="ticker",
-            y="change_pct",
-            color="change_pct",
-            title="Watchlist Daily Percentage Change",
-            labels={"ticker": "Ticker", "change_pct": "Change (%)"}
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=forecast_display["Year"], y=forecast_display["Revenue"],
+            name="Revenue", mode="lines+markers"
+        ))
+        fig.add_trace(go.Scatter(
+            x=forecast_display["Year"], y=forecast_display["Expenses"],
+            name="Expenses", mode="lines+markers"
+        ))
+        fig.add_trace(go.Bar(
+            x=forecast_display["Year"], y=forecast_display["Net Cash Flow"],
+            name="Net Cash Flow", opacity=0.45
+        ))
+        fig.update_layout(title=f"Projected Cash Flow ({selected_currency})")
+        st.plotly_chart(style_chart(fig), use_container_width=True)
 
-    st.markdown("### Add a Security to Watchlist")
-
-    with st.form("add_watch"):
-        col1, col2 = st.columns(2)
-        ticker = col1.text_input("Ticker Symbol").upper().strip()
-        company = col2.text_input("Company Name")
-        price = col1.number_input("Price ($)", min_value=0.0, value=0.0)
-        change = col2.number_input("Daily Change (%)", value=0.0)
-        submitted = st.form_submit_button("Add to Watchlist")
-
-        if submitted:
-            if not ticker:
-                st.error("Enter a ticker symbol.")
-            else:
-                try:
-                    with connect_db() as conn:
-                        conn.execute("""
-                            INSERT INTO watchlist (ticker, company, price, change_pct)
-                            VALUES (?, ?, ?, ?)
-                        """, (ticker, company, price, change))
-                    st.success(f"{ticker} added to watchlist.")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Unable to add security: {e}")
-
-
-# ==========================================================
-# 4. RISK ANALYTICS
-# ==========================================================
-
-elif page == "Risk Analytics":
-
-    st.markdown('<div class="main-title">Risk Analytics</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Portfolio exposure and illustrative risk analysis</div>',
-        unsafe_allow_html=True
-    )
-
-    st.warning(
-        "The risk calculations below use an illustrative monthly return "
-        "series, not your actual historical portfolio returns. Treat the "
-        "results as a demonstration of analytical methods."
-    )
-
-    # Illustrative monthly returns for demonstration only.
-    monthly_returns = np.array([
-        0.025, -0.012, 0.031, 0.018, -0.008, 0.027,
-        0.014, -0.019, 0.035, 0.021, -0.006, 0.029
-    ])
-
-    benchmark_returns = np.array([
-        0.018, -0.009, 0.024, 0.013, -0.004, 0.020,
-        0.011, -0.014, 0.027, 0.016, -0.003, 0.022
-    ])
-
-    risk_free_rate = st.slider(
-        "Annual Risk-Free Rate (%)", 0.0, 15.0, 3.0, 0.5
-    ) / 100
-
-    annual_return = np.prod(1 + monthly_returns) ** 1 - 1
-    annual_volatility = np.std(monthly_returns, ddof=1) * np.sqrt(12)
-    sharpe = (
-        (annual_return - risk_free_rate) / annual_volatility
-        if annual_volatility > 0 else 0
-    )
-
-    beta = (
-        np.cov(monthly_returns, benchmark_returns)[0, 1]
-        / np.var(benchmark_returns, ddof=1)
-        if np.var(benchmark_returns, ddof=1) > 0 else 0
-    )
-
-    wealth = np.cumprod(1 + monthly_returns)
-    running_max = np.maximum.accumulate(wealth)
-    drawdown = wealth / running_max - 1
-    max_drawdown = drawdown.min()
-
-    var_95 = np.percentile(monthly_returns, 5)
-    cvar_95 = monthly_returns[monthly_returns <= var_95].mean()
-
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Annualized Volatility", f"{annual_volatility * 100:.2f}%")
-    c2.metric("Illustrative Sharpe Ratio", f"{sharpe:.2f}")
-    c3.metric("Illustrative Beta", f"{beta:.2f}")
-
-    c4, c5, c6 = st.columns(3)
-    c4.metric("Annualized Return", f"{annual_return * 100:.2f}%")
-    c5.metric("Maximum Drawdown", f"{max_drawdown * 100:.2f}%")
-    c6.metric("Monthly 95% VaR", f"{var_95 * 100:.2f}%")
-
-    st.markdown("### Illustrative Portfolio Growth")
-    growth_df = pd.DataFrame({
-        "Month": pd.date_range(
-            end=datetime.today(), periods=12, freq="ME"
-        ),
-        "Portfolio": wealth,
-        "Benchmark": np.cumprod(1 + benchmark_returns)
-    })
-
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=growth_df["Month"], y=growth_df["Portfolio"],
-        name="Illustrative Portfolio", mode="lines+markers"
-    ))
-    fig.add_trace(go.Scatter(
-        x=growth_df["Month"], y=growth_df["Benchmark"],
-        name="Illustrative Benchmark", mode="lines"
-    ))
-    fig.update_layout(
-        title="Illustrative Growth of $1",
-        yaxis_title="Growth Multiple",
-        paper_bgcolor="white",
-        plot_bgcolor="white"
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("### Drawdown Analysis")
-    drawdown_df = pd.DataFrame({
-        "Month": growth_df["Month"],
-        "Drawdown": drawdown * 100
-    })
-    fig = px.area(
-        drawdown_df,
-        x="Month",
-        y="Drawdown",
-        title="Illustrative Drawdown (%)"
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("### Tail Risk")
-    r1, r2 = st.columns(2)
-    r1.metric("Monthly 95% VaR", f"{var_95 * 100:.2f}%")
-    r2.metric("Monthly 95% CVaR", f"{cvar_95 * 100:.2f}%")
-
-    st.caption(
-        "VaR estimates the 5th-percentile monthly return. CVaR estimates "
-        "the average return in the observations at or below that threshold. "
-        "Both are based on the illustrative sample series."
-    )
-
-
-# ==========================================================
-# 5. INVESTMENT RESEARCH
-# ==========================================================
-
-elif page == "Investment Research":
-
-    st.markdown('<div class="main-title">Investment Research</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Fundamental financial ratio analysis</div>',
-        unsafe_allow_html=True
-    )
-
-    st.info(
-        "Enter a company's financial figures to calculate selected "
-        "fundamental ratios. This is an educational analysis tool, not "
-        "investment advice."
-    )
-
-    with st.form("research_form"):
-        company = st.text_input("Company Name", "Sample Company")
-        col1, col2 = st.columns(2)
-
-        revenue = col1.number_input(
-            "Revenue ($)", min_value=0.0, value=1000000.0
-        )
-        net_income = col2.number_input(
-            "Net Income ($)", value=150000.0
-        )
-        total_assets = col1.number_input(
-            "Total Assets ($)", min_value=0.0, value=2000000.0
-        )
-        equity = col2.number_input(
-            "Shareholders' Equity ($)", min_value=0.0, value=1000000.0
-        )
-        total_debt = col1.number_input(
-            "Total Debt ($)", min_value=0.0, value=400000.0
-        )
-        operating_income = col2.number_input(
-            "Operating Income ($)", value=200000.0
+        st.metric("Total Forecast Net Cash Flow", money(forecast["Net Cash Flow"].sum()))
+        csv_forecast = forecast_display.copy()
+        csv_forecast["Currency"] = selected_currency
+        st.download_button(
+            "Download Forecast CSV",
+            csv_forecast.to_csv(index=False).encode("utf-8"),
+            file_name="quantinvest_cashflow_forecast.csv",
+            mime="text/csv"
         )
 
-        analyze = st.form_submit_button("Analyze Financial Ratios")
+# ============================================================
+# 4. SCENARIO & SENSITIVITY ANALYSIS
+# ============================================================
 
-    if analyze:
-        net_margin = net_income / revenue * 100 if revenue else 0
-        roa = net_income / total_assets * 100 if total_assets else 0
-        roe = net_income / equity * 100 if equity else 0
-        debt_equity = total_debt / equity if equity else np.nan
-        operating_margin = (
-            operating_income / revenue * 100 if revenue else 0
+elif page == "Scenario & Sensitivity":
+    st.subheader("Scenario & Sensitivity Analysis")
+    if projects.empty:
+        st.info("Create a project first.")
+    else:
+        selected = st.selectbox("Select project", projects["name"].tolist())
+        project = projects[projects["name"] == selected].iloc[0]
+
+        base_revenue = float(project["revenue"])
+        base_expenses = float(project["expenses"])
+        investment = float(project["investment"])
+        years = int(project["duration"])
+        discount = float(project["discount_rate"]) / 100
+
+        scenarios = [
+            ("Optimistic", 1.20, 1.05),
+            ("Base Case", 1.00, 1.00),
+            ("Pessimistic", 0.80, 1.15)
+        ]
+
+        results = []
+        for label, revenue_factor, expense_factor in scenarios:
+            profit = base_revenue * revenue_factor - base_expenses * expense_factor
+            flows = [-investment] + [profit] * years
+            results.append({
+                "Scenario": label,
+                "Revenue": base_revenue * revenue_factor,
+                "Expenses": base_expenses * expense_factor,
+                "Annual Profit": profit,
+                "NPV": npv(discount, flows)
+            })
+
+        scenario_df = pd.DataFrame(results)
+        scenario_display = display_frame(
+            scenario_df, ["Revenue", "Expenses", "Annual Profit", "NPV"]
         )
-
-        st.markdown(f"### Financial Analysis: {company}")
-
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Net Profit Margin", f"{net_margin:.2f}%")
-        c2.metric("Return on Assets", f"{roa:.2f}%")
-        c3.metric("Return on Equity", f"{roe:.2f}%")
-
-        c4, c5 = st.columns(2)
-        c4.metric(
-            "Debt-to-Equity",
-            f"{debt_equity:.2f}" if np.isfinite(debt_equity) else "N/A"
+        st.markdown("#### Scenario Comparison")
+        st.dataframe(
+            scenario_display.style.format({
+                "Revenue": "{:,.2f}", "Expenses": "{:,.2f}",
+                "Annual Profit": "{:,.2f}", "NPV": "{:,.2f}"
+            }),
+            use_container_width=True, hide_index=True
         )
-        c5.metric("Operating Margin", f"{operating_margin:.2f}%")
-
-        ratio_df = pd.DataFrame({
-            "Ratio": [
-                "Net Profit Margin",
-                "Return on Assets",
-                "Return on Equity",
-                "Operating Margin"
-            ],
-            "Value (%)": [
-                net_margin, roa, roe, operating_margin
-            ]
-        })
 
         fig = px.bar(
-            ratio_df,
-            x="Ratio",
-            y="Value (%)",
-            title="Fundamental Ratio Overview",
-            text_auto=".2f"
+            scenario_display, x="Scenario", y="NPV", color="Scenario",
+            title=f"NPV under different scenarios ({selected_currency})"
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(style_chart(fig), use_container_width=True)
 
-        st.dataframe(ratio_df, use_container_width=True, hide_index=True)
+        st.markdown("#### Revenue Sensitivity")
+        changes = [-30, -20, -10, 0, 10, 20, 30]
+        sensitivity = []
+        for change in changes:
+            adjusted_revenue = base_revenue * (1 + change / 100)
+            profit = adjusted_revenue - base_expenses
+            sensitivity.append({
+                "Revenue Change (%)": change,
+                "NPV": npv(discount, [-investment] + [profit] * years)
+            })
 
-        st.caption(
-            "Ratios depend on the accuracy and accounting definitions of "
-            "the input figures. Compare companies within similar industries "
-            "and reporting periods."
+        sens_df = display_frame(pd.DataFrame(sensitivity), ["NPV"])
+        fig = px.line(
+            sens_df, x="Revenue Change (%)", y="NPV",
+            markers=True,
+            title=f"Impact of revenue changes on NPV ({selected_currency})"
         )
+        st.plotly_chart(style_chart(fig), use_container_width=True)
 
+# ============================================================
+# 5. INVESTMENT COMPARISON
+# ============================================================
 
-# ==========================================================
-# 6. REPORTS
-# ==========================================================
-
-elif page == "Reports":
-
-    st.markdown('<div class="main-title">Reports & Exports</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Generate professional portfolio reports</div>',
-        unsafe_allow_html=True
-    )
-
-    st.markdown("### Portfolio Summary")
-
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Portfolio Value", money(total_value))
-    c2.metric("Invested Capital", money(invested))
-    c3.metric("Net Gain / Loss", money(gain))
-
-    report_df = df[[
-        "ticker", "company", "shares", "avg_cost",
-        "current_price", "market_value", "gain_loss",
-        "return_pct", "sector", "asset_class"
-    ]].copy()
-
-    st.dataframe(report_df, use_container_width=True, hide_index=True)
-
-    st.markdown("### Download Reports")
-
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.download_button(
-            "⬇ Download CSV",
-            report_df.to_csv(index=False).encode("utf-8"),
-            file_name="quantinvest_portfolio.csv",
-            mime="text/csv",
-            use_container_width=True
+elif page == "Investment Comparison":
+    st.subheader("Investment Comparison")
+    if len(projects) < 2:
+        st.info("Add at least two projects to compare investment opportunities.")
+    else:
+        chosen = st.multiselect(
+            "Choose projects to compare",
+            projects["name"].tolist(),
+            default=projects["name"].tolist()[:2]
         )
 
-    with col2:
-        st.download_button(
-            "⬇ Download Excel",
-            make_excel(report_df),
-            file_name="quantinvest_portfolio.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
-        )
-
-    with col3:
-        if PDF_AVAILABLE:
-            pdf_data = make_pdf(
-                df, total_value, invested, gain
+        comparison = projects[projects["name"].isin(chosen)].copy()
+        if not comparison.empty:
+            comparison["Annual Profit"] = (
+                comparison["revenue"] - comparison["expenses"]
             )
+            comparison["NPV"] = comparison.apply(
+                lambda r: npv(
+                    r["discount_rate"] / 100,
+                    [-r["investment"]] +
+                    [r["revenue"] - r["expenses"]] * int(r["duration"])
+                ), axis=1
+            )
+            comparison["Profitability Index"] = (
+                comparison["NPV"] + comparison["investment"]
+            ) / comparison["investment"]
+
+            display = comparison[[
+                "name", "investment", "revenue", "expenses",
+                "Annual Profit", "NPV", "Profitability Index"
+            ]].copy()
+
+            for col in [
+                "investment", "revenue", "expenses", "Annual Profit", "NPV"
+            ]:
+                display[col] = display[col].apply(money)
+
+            display["Profitability Index"] = comparison[
+                "Profitability Index"
+            ].map(lambda x: f"{x:.2f}")
+
+            st.dataframe(display, use_container_width=True, hide_index=True)
+
+            comparison_display = display_frame(
+                comparison,
+                ["investment", "revenue", "expenses", "Annual Profit", "NPV"]
+            )
+            fig = px.bar(
+                comparison_display, x="name", y="NPV", color="name",
+                title=f"Project NPV comparison ({selected_currency})"
+            )
+            st.plotly_chart(style_chart(fig), use_container_width=True)
+
+            csv_comparison = comparison_display.copy()
+            csv_comparison["Currency"] = selected_currency
             st.download_button(
-                "⬇ Download PDF",
-                pdf_data,
-                file_name="quantinvest_portfolio_report.pdf",
-                mime="application/pdf",
-                use_container_width=True
+                "Download Comparison Report (CSV)",
+                csv_comparison.to_csv(index=False).encode("utf-8"),
+                file_name="quantinvest_comparison_report.csv",
+                mime="text/csv"
             )
+
+# ============================================================
+# 6. PORTFOLIO MANAGEMENT
+# ============================================================
+
+elif page == "Portfolio Management":
+    st.subheader("Portfolio Management")
+    st.write("Record and monitor investment holdings.")
+
+    with st.form("holding_form"):
+        st.markdown("#### Add Portfolio Asset")
+        asset = st.text_input("Asset name")
+        category = st.selectbox(
+            "Asset category",
+            ["Equity", "Fixed Income", "Commodity", "Fund",
+             "Real Estate", "Cash", "Other"]
+        )
+        q1, q2, q3 = st.columns(3)
+        quantity = q1.number_input("Quantity / Units", min_value=0.0, value=1.0)
+        purchase = q2.number_input(
+            f"Purchase price ({selected_currency})", min_value=0.0, value=100.0
+        )
+        current = q3.number_input(
+            f"Current price ({selected_currency})", min_value=0.0, value=110.0
+        )
+        add_asset = st.form_submit_button("Add Asset", type="primary")
+
+    if add_asset:
+        p_base = to_base(purchase, selected_currency)
+        c_base = to_base(current, selected_currency)
+        if not asset.strip():
+            st.error("Enter an asset name.")
+        elif p_base is None or c_base is None:
+            st.error("Exchange rate unavailable. Asset was not saved.")
         else:
-            st.warning("Install reportlab to enable PDF reports.")
+            execute_sql("""
+                INSERT INTO holdings
+                (asset,category,quantity,purchase_price,current_price,created_at)
+                VALUES (?,?,?,?,?,?)
+            """, (
+                asset.strip(), category, quantity, p_base, c_base,
+                datetime.now().isoformat()
+            ))
+            st.success("Asset added to portfolio.")
+            st.rerun()
 
+    holdings = read_table("holdings")
+    if not holdings.empty:
+        holdings["Cost Value"] = holdings["quantity"] * holdings["purchase_price"]
+        holdings["Market Value"] = holdings["quantity"] * holdings["current_price"]
+        holdings["Gain / Loss"] = holdings["Market Value"] - holdings["Cost Value"]
 
-# ==========================================================
-# 7. SETTINGS
-# ==========================================================
+        pc1, pc2, pc3 = st.columns(3)
+        pc1.metric("Portfolio Cost", money(holdings["Cost Value"].sum()))
+        pc2.metric("Market Value", money(holdings["Market Value"].sum()))
+        pc3.metric("Unrealized Gain / Loss", money(holdings["Gain / Loss"].sum()))
+
+        portfolio_chart = display_frame(holdings, ["Market Value"])
+        if portfolio_chart["Market Value"].notna().all():
+            chart = px.pie(
+                portfolio_chart, names="asset", values="Market Value",
+                hole=0.5, title=f"Portfolio allocation ({selected_currency})"
+            )
+            st.plotly_chart(style_chart(chart), use_container_width=True)
+        else:
+            st.warning("Portfolio chart conversion is unavailable for this currency.")
+
+        show = holdings[[
+            "id", "asset", "category", "quantity",
+            "Cost Value", "Market Value", "Gain / Loss"
+        ]].copy()
+        for col in ["Cost Value", "Market Value", "Gain / Loss"]:
+            show[col] = show[col].apply(money)
+        st.dataframe(show, use_container_width=True, hide_index=True)
+
+        delete_id = st.number_input(
+            "Asset ID to delete", min_value=0, step=1, value=0
+        )
+        if st.button("Delete Selected Asset"):
+            if delete_id in holdings["id"].tolist():
+                execute_sql("DELETE FROM holdings WHERE id=?", (int(delete_id),))
+                st.success("Asset deleted.")
+                st.rerun()
+            else:
+                st.error("Enter a valid asset ID.")
+
+# ============================================================
+# 7. PROJECT PERFORMANCE TRACKING
+# ============================================================
+
+elif page == "Project Performance":
+    st.subheader("Project Performance Tracking")
+    if projects.empty:
+        st.info("Create a project first.")
+    else:
+        selected = st.selectbox("Choose project", projects["name"].tolist())
+        project = projects[projects["name"] == selected].iloc[0]
+
+        st.markdown("#### Record Actual Performance")
+        with st.form("actual_form"):
+            record_date = st.date_input("Record date", value=date.today())
+            income_input = st.number_input(
+                f"Actual income ({selected_currency})", min_value=0.0, value=0.0
+            )
+            expense_input = st.number_input(
+                f"Actual expenses ({selected_currency})", min_value=0.0, value=0.0
+            )
+            notes = st.text_input("Notes")
+            save_actual = st.form_submit_button("Save Actual Record")
+
+        if save_actual:
+            income_base = to_base(income_input, selected_currency)
+            expense_base = to_base(expense_input, selected_currency)
+            if income_base is None or expense_base is None:
+                st.error("Exchange rate unavailable. Record was not saved.")
+            else:
+                execute_sql("""
+                    INSERT INTO actuals
+                    (project_id,record_date,income,expenses,notes)
+                    VALUES (?,?,?,?,?)
+                """, (
+                    int(project["id"]), record_date.isoformat(),
+                    income_base, expense_base, notes
+                ))
+                st.success("Actual performance record saved.")
+                st.rerun()
+
+        records = read_table("actuals")
+        records = records[records["project_id"] == project["id"]]
+
+        actual_income = records["income"].sum() if not records.empty else 0
+        actual_expenses = records["expenses"].sum() if not records.empty else 0
+
+        a, b, c = st.columns(3)
+        a.metric("Actual Income", money(actual_income))
+        b.metric("Actual Expenses", money(actual_expenses))
+        c.metric("Actual Net Result", money(actual_income - actual_expenses))
+
+        comparison = pd.DataFrame({
+            "Metric": ["Income", "Expenses"],
+            "Projected": [project["revenue"], project["expenses"]],
+            "Actual": [actual_income, actual_expenses]
+        })
+        comparison_display = display_frame(comparison, ["Projected", "Actual"])
+        st.markdown("#### Projected vs Actual")
+        fig = px.bar(
+            comparison_display.melt(
+                id_vars="Metric", var_name="Type", value_name="Amount"
+            ),
+            x="Metric", y="Amount", color="Type",
+            barmode="group",
+            title=f"Projected vs actual performance ({selected_currency})"
+        )
+        st.plotly_chart(style_chart(fig), use_container_width=True)
+
+        if not records.empty:
+            display = records.copy()
+            display["income"] = display["income"].apply(money)
+            display["expenses"] = display["expenses"].apply(money)
+            st.dataframe(display, use_container_width=True, hide_index=True)
+
+# ============================================================
+# 8. FINANCIAL REPORTS
+# ============================================================
+
+elif page == "Financial Reports":
+    st.subheader("Financial Reports")
+    st.write(
+        "A consolidated reporting workspace for project appraisal, "
+        "cash-flow outlook, portfolio position and actual performance."
+    )
+
+    projects = read_table("projects")
+    holdings = read_table("holdings")
+    actuals = read_table("actuals")
+
+    project_investment = float(projects["investment"].sum()) if not projects.empty else 0.0
+    project_revenue = float(projects["revenue"].sum()) if not projects.empty else 0.0
+    project_expenses = float(projects["expenses"].sum()) if not projects.empty else 0.0
+    project_profit = project_revenue - project_expenses
+
+    if not holdings.empty:
+        holdings_report = holdings.copy()
+        holdings_report["Cost Value"] = holdings_report["quantity"] * holdings_report["purchase_price"]
+        holdings_report["Market Value"] = holdings_report["quantity"] * holdings_report["current_price"]
+        holdings_report["Gain / Loss"] = holdings_report["Market Value"] - holdings_report["Cost Value"]
+        portfolio_cost_report = float(holdings_report["Cost Value"].sum())
+        portfolio_value_report = float(holdings_report["Market Value"].sum())
+        portfolio_gain_report = portfolio_value_report - portfolio_cost_report
+    else:
+        holdings_report = pd.DataFrame()
+        portfolio_cost_report = portfolio_value_report = portfolio_gain_report = 0.0
+
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("Projects", len(projects))
+    r2.metric("Total Investment", money(project_investment))
+    r3.metric("Projected Net Profit", money(project_profit))
+    r4.metric("Portfolio Market Value", money(portfolio_value_report))
+
+    st.divider()
+    st.markdown("#### 1. Executive Summary")
+    summary = pd.DataFrame([
+        {"Measure": "Total Project Investment", "Value": money(project_investment)},
+        {"Measure": "Projected Annual Revenue", "Value": money(project_revenue)},
+        {"Measure": "Projected Annual Expenses", "Value": money(project_expenses)},
+        {"Measure": "Projected Annual Net Profit", "Value": money(project_profit)},
+        {"Measure": "Portfolio Cost", "Value": money(portfolio_cost_report)},
+        {"Measure": "Portfolio Market Value", "Value": money(portfolio_value_report)},
+        {"Measure": "Portfolio Unrealized Gain / Loss", "Value": money(portfolio_gain_report)},
+        {"Measure": "Number of Portfolio Assets", "Value": str(len(holdings))},
+        {"Measure": "Actual Performance Records", "Value": str(len(actuals))}
+    ])
+    st.dataframe(summary, use_container_width=True, hide_index=True)
+
+    st.markdown("#### 2. Project Appraisal")
+    if not projects.empty:
+        appraisal_rows = []
+        for _, row in projects.iterrows():
+            investment = float(row["investment"])
+            revenue = float(row["revenue"])
+            expenses = float(row["expenses"])
+            years = max(1, int(row["duration"]))
+            discount = float(row["discount_rate"])
+            project_npv, irr, pi, payback, annual_profit = feasibility_metrics(
+                investment, revenue, expenses, discount, years
+            )
+            appraisal_rows.append({
+                "Project": row["name"],
+                "Industry": row["industry"],
+                "Investment": money(investment),
+                "Annual Revenue": money(revenue),
+                "Annual Expenses": money(expenses),
+                "Annual Profit": money(annual_profit),
+                "NPV": money(project_npv),
+                "IRR": f"{irr * 100:.2f}%" if irr is not None else "N/A",
+                "Profitability Index": f"{pi:.2f}",
+                "Payback (years)": f"{payback:.2f}" if payback is not None else "N/A",
+                "Duration (years)": years
+            })
+        appraisal_df = pd.DataFrame(appraisal_rows)
+        st.dataframe(appraisal_df, use_container_width=True, hide_index=True)
+    else:
+        appraisal_df = pd.DataFrame()
+        st.info("No project records are available yet.")
+
+    st.markdown("#### 3. Portfolio Position")
+    if not holdings_report.empty:
+        portfolio_display = holdings_report[
+            ["asset", "category", "quantity", "Cost Value", "Market Value", "Gain / Loss"]
+        ].copy()
+        for column in ["Cost Value", "Market Value", "Gain / Loss"]:
+            portfolio_display[column] = portfolio_display[column].apply(money)
+        st.dataframe(portfolio_display, use_container_width=True, hide_index=True)
+    else:
+        st.info("No portfolio holdings are available yet.")
+
+    st.markdown("#### 4. Actual Performance")
+    if not actuals.empty:
+        actual_display = actuals.copy()
+        for column in ["income", "expenses"]:
+            actual_display[column] = actual_display[column].apply(money)
+        st.dataframe(actual_display, use_container_width=True, hide_index=True)
+        actual_income_total = float(actuals["income"].sum())
+        actual_expense_total = float(actuals["expenses"].sum())
+        ac1, ac2, ac3 = st.columns(3)
+        ac1.metric("Actual Income", money(actual_income_total))
+        ac2.metric("Actual Expenses", money(actual_expense_total))
+        ac3.metric("Actual Net Result", money(actual_income_total - actual_expense_total))
+    else:
+        st.info("No actual performance entries have been recorded.")
+
+    st.markdown("#### 5. Export Reports")
+    project_csv = projects.copy()
+    for column in ["investment", "revenue", "expenses"]:
+        if column in project_csv.columns:
+            project_csv[column] = project_csv[column].apply(display_amount)
+    project_csv["Display Currency"] = selected_currency
+
+    if not holdings_report.empty:
+        portfolio_csv = holdings_report.copy()
+        for column in ["purchase_price", "current_price", "Cost Value", "Market Value", "Gain / Loss"]:
+            portfolio_csv[column] = portfolio_csv[column].apply(display_amount)
+        portfolio_csv["Display Currency"] = selected_currency
+    else:
+        portfolio_csv = holdings_report.copy()
+
+    actual_csv = actuals.copy()
+    for column in ["income", "expenses"]:
+        if column in actual_csv.columns:
+            actual_csv[column] = actual_csv[column].apply(display_amount)
+    if not actual_csv.empty:
+        actual_csv["Display Currency"] = selected_currency
+
+    e1, e2, e3 = st.columns(3)
+    e1.download_button(
+        "Download Projects CSV",
+        project_csv.to_csv(index=False).encode("utf-8"),
+        "quantinvest_projects_report.csv", "text/csv",
+        use_container_width=True
+    )
+    e2.download_button(
+        "Download Portfolio CSV",
+        portfolio_csv.to_csv(index=False).encode("utf-8"),
+        "quantinvest_portfolio_report.csv", "text/csv",
+        use_container_width=True
+    )
+    e3.download_button(
+        "Download Actuals CSV",
+        actual_csv.to_csv(index=False).encode("utf-8"),
+        "quantinvest_actual_performance.csv", "text/csv",
+        use_container_width=True
+    )
+
+    # Keep generated PDF bytes in the session so the download control remains
+    # available after Streamlit reruns the script.
+    if "generated_pdf_report" not in st.session_state:
+        st.session_state.generated_pdf_report = None
+
+    if st.button("Generate Professional PDF Report", type="primary"):
+        st.session_state.generated_pdf_report = None
+        try:
+            from reportlab.lib.pagesizes import A4, landscape
+            from reportlab.platypus import (
+                SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+                PageBreak, KeepTogether
+            )
+            from reportlab.lib import colors
+            from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+            from reportlab.lib.enums import TA_LEFT
+            from reportlab.lib.units import mm
+
+            buffer = io.BytesIO()
+            doc = SimpleDocTemplate(
+                buffer, pagesize=landscape(A4),
+                rightMargin=13*mm, leftMargin=13*mm,
+                topMargin=13*mm, bottomMargin=13*mm
+            )
+            styles = getSampleStyleSheet()
+            styles.add(ParagraphStyle(
+                name="SectionHeading", parent=styles["Heading2"],
+                textColor=colors.HexColor("#203B63"), spaceBefore=10, spaceAfter=6
+            ))
+            styles.add(ParagraphStyle(
+                name="SmallCell", parent=styles["BodyText"],
+                fontSize=7, leading=9, alignment=TA_LEFT
+            ))
+            story = [
+                Paragraph("QuantInvest | Financial Intelligence Report", styles["Title"]),
+                Paragraph(
+                    f"Generated: {datetime.now().strftime('%d %B %Y, %H:%M')} "
+                    f"| Display currency: {selected_currency}",
+                    styles["Normal"]
+                ),
+                Spacer(1, 8),
+                Paragraph("Executive Summary", styles["SectionHeading"])
+            ]
+
+            summary_data = [["Measure", "Reported Value"]]
+            summary_data.extend([[row["Measure"], row["Value"]] for _, row in summary.iterrows()])
+            summary_table = Table(summary_data, colWidths=[95*mm, 75*mm], repeatRows=1)
+            summary_table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#203B63")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#B8C4D4")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F1F5F9")]),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("PADDING", (0, 0), (-1, -1), 5)
+            ]))
+            story.append(summary_table)
+
+            def add_pdf_table(title, headers, rows, widths=None):
+                story.append(Paragraph(title, styles["SectionHeading"]))
+                data = [headers] + rows
+                table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+                table.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#203B63")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#B8C4D4")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F1F5F9")]),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("PADDING", (0, 0), (-1, -1), 4)
+                ]))
+                story.append(table)
+
+            project_rows = []
+            for _, row in projects.iterrows():
+                inv = float(row["investment"])
+                rev = float(row["revenue"])
+                exp = float(row["expenses"])
+                yrs = max(1, int(row["duration"]))
+                n, irr, pi, pb, profit = feasibility_metrics(
+                    inv, rev, exp, float(row["discount_rate"]), yrs
+                )
+                project_rows.append([
+                    str(row["name"]), str(row["industry"]),
+                    money(inv), money(rev), money(exp), money(n),
+                    f"{irr*100:.1f}%" if irr is not None else "N/A",
+                    f"{pi:.2f}", f"{pb:.2f}" if pb is not None else "N/A"
+                ])
+            if not project_rows:
+                project_rows = [["No project data", "-", "-", "-", "-", "-", "-", "-", "-"]]
+            add_pdf_table(
+                "Project Appraisal",
+                ["Project", "Industry", "Investment", "Revenue", "Expenses",
+                 "NPV", "IRR", "PI", "Payback"],
+                project_rows,
+                [42*mm, 25*mm, 29*mm, 29*mm, 29*mm, 29*mm, 16*mm, 14*mm, 20*mm]
+            )
+
+            portfolio_rows = []
+            if not holdings_report.empty:
+                for _, row in holdings_report.iterrows():
+                    portfolio_rows.append([
+                        str(row["asset"]), str(row["category"]),
+                        f'{float(row["quantity"]):,.3f}',
+                        money(row["Cost Value"]), money(row["Market Value"]),
+                        money(row["Gain / Loss"])
+                    ])
+            if not portfolio_rows:
+                portfolio_rows = [["No holdings", "-", "-", "-", "-", "-"]]
+            add_pdf_table(
+                "Portfolio Position",
+                ["Asset", "Category", "Quantity", "Cost Value", "Market Value", "Gain / Loss"],
+                portfolio_rows,
+                [45*mm, 35*mm, 25*mm, 42*mm, 42*mm, 42*mm]
+            )
+
+            actual_rows = []
+            if not actuals.empty:
+                for _, row in actuals.iterrows():
+                    actual_rows.append([
+                        str(row["record_date"]), str(row["project_id"]),
+                        money(row["income"]), money(row["expenses"]),
+                        money(float(row["income"]) - float(row["expenses"])),
+                        str(row["notes"] or "")[:70]
+                    ])
+            if not actual_rows:
+                actual_rows = [["No actual records", "-", "-", "-", "-", "-"]]
+            add_pdf_table(
+                "Actual Performance Records",
+                ["Date", "Project ID", "Income", "Expenses", "Net Result", "Notes"],
+                actual_rows,
+                [30*mm, 25*mm, 40*mm, 40*mm, 40*mm, 65*mm]
+            )
+
+            story.append(Spacer(1, 10))
+            story.append(Paragraph(
+                "Methodology and limitations", styles["SectionHeading"]
+            ))
+            story.append(Paragraph(
+                "Project NPV and IRR use a simplified model with an initial investment "
+                "followed by constant annual operating cash flows based on revenue less "
+                "expenses. Taxes, working capital, depreciation, financing structure, "
+                "terminal value and irregular cash-flow timing are not included unless "
+                "entered separately. Portfolio values are based on user-entered quantities "
+                "and prices. Currency conversions use the exchange-rate feed available "
+                "when this report is generated. This report is educational decision support, "
+                "not investment advice; independently verify assumptions and rates.",
+                styles["BodyText"]
+            ))
+            doc.build(story)
+            pdf_bytes = buffer.getvalue()
+            if not pdf_bytes.startswith(b"%PDF-"):
+                raise ValueError("The generated report is not a valid PDF file.")
+            st.session_state.generated_pdf_report = pdf_bytes
+            st.success("PDF report generated successfully. Use the download button below.")
+        except ImportError:
+            st.error("PDF package is unavailable. Run: pip install reportlab")
+        except Exception as error:
+            st.error(f"Could not create PDF: {error}")
+
+    # This control is deliberately outside the Generate button condition.
+    # It stays rendered on subsequent Streamlit reruns.
+    if st.session_state.get("generated_pdf_report"):
+        st.download_button(
+            "Download Generated PDF",
+            data=st.session_state.generated_pdf_report,
+            file_name="quantinvest_financial_intelligence_report.pdf",
+            mime="application/pdf",
+            type="primary",
+            key="download_generated_pdf_report"
+        )
+
+# ============================================================
+# 9. SETTINGS
+# ============================================================
 
 elif page == "Settings":
-
-    st.markdown('<div class="main-title">Settings & Data Management</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sub-title">Manage your data and application preferences</div>',
-        unsafe_allow_html=True
+    st.subheader("Platform Settings")
+    st.markdown("#### Currency and Exchange Rates")
+    st.write(f"Internal database currency: **{BASE_CURRENCY}**")
+    st.write(f"Selected display and input currency: **{selected_currency}**")
+    st.caption(
+        "Amounts are stored consistently in PKR internally. Values entered and "
+        "displayed in the selected currency are converted using the live rate feed."
     )
 
-    st.markdown("### Database Information")
-
-    st.write(f"**Database:** `{DB_PATH.name}`")
-    st.write(f"**Database location:** `{DB_PATH}`")
-    st.write(f"**Holdings records:** {len(df)}")
-    st.write(f"**Watchlist records:** {len(watch)}")
-
-    st.success("Your existing database is connected.")
-
-    st.markdown("### Download Database Backup")
-
-    if DB_PATH.exists():
-        st.download_button(
-            "⬇ Download Database Backup",
-            DB_PATH.read_bytes(),
-            file_name="quantinvest_database_backup.db",
-            mime="application/x-sqlite3"
+    if selected_currency == BASE_CURRENCY:
+        st.success("PKR is the base currency. No conversion is required.")
+    elif selected_currency in rates:
+        st.success(
+            f"1 PKR = {rates[selected_currency]:,.6f} {selected_currency}"
         )
-
-    st.divider()
-    st.markdown("### Import Portfolio CSV")
-
-    uploaded = st.file_uploader(
-        "Upload a CSV containing ticker, company, shares, avg_cost and current_price",
-        type=["csv"]
-    )
-
-    if uploaded is not None:
-        try:
-            import_df = pd.read_csv(uploaded)
-            required_cols = [
-                "ticker", "company", "shares",
-                "avg_cost", "current_price"
-            ]
-
-            missing = [
-                col for col in required_cols
-                if col not in import_df.columns
-            ]
-
-            if missing:
-                st.error("Missing columns: " + ", ".join(missing))
-            else:
-                st.dataframe(import_df, use_container_width=True)
-
-                if st.button("Import and Replace Holdings"):
-                    for col, default in {
-                        "sector": "Unclassified",
-                        "asset_class": "Equities"
-                    }.items():
-                        if col not in import_df.columns:
-                            import_df[col] = default
-
-                    save_holdings(import_df)
-                    st.success("Portfolio imported successfully.")
-                    st.rerun()
-
-        except Exception as e:
-            st.error(f"Could not read CSV: {e}")
-
-    st.divider()
-    st.markdown("### Application Information")
-
-    st.write("**Application:** QuantInvest")
-    st.write("**Platform:** Streamlit")
-    st.write("**Database:** SQLite")
-    st.write("**Analytics:** Pandas, NumPy, SciPy and Plotly")
-    st.write("**Reporting:** CSV, Excel and PDF")
-    st.write("**Market data:** Optional Yahoo Finance connection")
+    else:
+        st.warning("The selected currency rate is not currently available.")
 
     st.caption(
-        "Keep your database backup in a safe location. Importing a CSV "
-        "replaces the current holdings records."
+        f"Exchange-rate source: open.er-api.com. "
+        f"Last update reported by source: {rate_timestamp or 'Unavailable'}"
     )
 
+    if st.button("Refresh Exchange Rates"):
+        fetch_rates.clear()
+        st.rerun()
 
-# ---------------------- FOOTER ----------------------------
+    st.divider()
+    st.markdown("#### Database Information")
+    st.write(f"Database file: `{DB_PATH.name}`")
+    st.write(f"Projects stored: {len(projects)}")
+    st.write(f"Portfolio assets stored: {len(holdings)}")
+    st.write(f"Actual performance records: {len(actuals)}")
+
+    st.info(
+        "Your new database is separate from the previous QuantInvest project. "
+        "Do not delete the database while the application is running."
+    )
+
+    st.divider()
+    st.markdown("#### Demonstration Data")
+    st.write(
+        "The initial dashboard contains clearly labelled sample projects and "
+        "portfolio assets. These are illustrative records, not real market data."
+    )
+
+    if st.button("Reset New Demo Database", type="secondary"):
+        with get_connection() as con:
+            con.execute("DELETE FROM actuals")
+            con.execute("DELETE FROM cashflows")
+            con.execute("DELETE FROM holdings")
+            con.execute("DELETE FROM projects")
+            con.commit()
+        seed_demo_data()
+        st.success("The new demo database has been reset.")
+        st.rerun()
+
+# ------------------------------------------------------------
+# FOOTER
+# ------------------------------------------------------------
 
 st.divider()
-st.markdown(
-    """
-    <div style="text-align:center; color:#718096; font-size:12px;">
-        QUANTINVEST | FINANCIAL INTELLIGENCE PLATFORM<br>
-        Academic Project • Data analysis and educational research
-    </div>
-    """,
-    unsafe_allow_html=True
+st.caption(
+    f"QuantInvest | Display currency: {selected_currency}. "
+    "Educational financial analysis and decision-support tool. Outputs depend on "
+    "user-entered assumptions and are not investment advice. Financial calculations "
+    "are simplified and should be independently verified."
 )
