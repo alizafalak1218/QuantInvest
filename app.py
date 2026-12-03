@@ -307,14 +307,85 @@ def calculate_irr(cashflows):
     except Exception:
         return None
 
-def feasibility_metrics(investment, revenue, expenses, discount, years):
-    annual_profit = revenue - expenses
-    flows = [-investment] + [annual_profit] * years
-    project_npv = npv(discount / 100, flows)
+def feasibility_metrics(investment, revenue, expenses, discount, years,
+                        revenue_growth=0, expense_growth=0):
+    """Appraisal using annual revenue/expense growth assumptions."""
+    current_revenue = float(revenue)
+    current_expenses = float(expenses)
+    operating_flows = []
+    for period in range(int(years)):
+        if period > 0:
+            current_revenue *= 1 + float(revenue_growth) / 100
+            current_expenses *= 1 + float(expense_growth) / 100
+        operating_flows.append(current_revenue - current_expenses)
+    flows = [-float(investment)] + operating_flows
+    project_npv = npv(float(discount) / 100, flows)
     irr = calculate_irr(flows)
-    pi = (project_npv + investment) / investment if investment else 0
-    payback = investment / annual_profit if annual_profit > 0 else None
+    pi = (project_npv + float(investment)) / float(investment) if investment else 0
+    cumulative = -float(investment)
+    payback = None
+    for period, cashflow in enumerate(operating_flows, start=1):
+        previous = cumulative
+        cumulative += cashflow
+        if cumulative >= 0 and cashflow > 0:
+            payback = period - 1 + (-previous / cashflow)
+            break
+    annual_profit = float(revenue) - float(expenses)
     return project_npv, irr, pi, payback, annual_profit
+
+def discounted_payback_period(investment, operating_cashflows, discount_rate):
+    """Interpolated period when discounted inflows recover initial investment."""
+    rate = float(discount_rate) / 100
+    cumulative = -float(investment)
+    for period, cashflow in enumerate(operating_cashflows, start=1):
+        discounted = float(cashflow) / ((1 + rate) ** period)
+        previous = cumulative
+        cumulative += discounted
+        if cumulative >= 0 and discounted > 0:
+            return period - 1 + max(0.0, min(1.0, -previous / discounted))
+    return None
+
+def build_cashflow_schedule(investment, revenue, expenses, revenue_growth,
+                            expense_growth, discount_rate, years, start_year):
+    """Annual forecast including initial investment and discounted/cumulative flows."""
+    rows = [{
+        "Period": 0, "Year": int(start_year) - 1,
+        "Revenue": 0.0, "Expenses": 0.0, "Operating Cash Flow": 0.0,
+        "Initial Investment": -float(investment),
+        "Net Project Cash Flow": -float(investment),
+        "Discount Factor": 1.0, "Discounted Cash Flow": -float(investment),
+        "Cumulative Cash Flow": -float(investment),
+        "Cumulative Discounted Cash Flow": -float(investment)
+    }]
+    rev, exp = float(revenue), float(expenses)
+    cumulative, cumulative_discounted = -float(investment), -float(investment)
+    rate = float(discount_rate) / 100
+    operating_flows = []
+    for period in range(1, int(years) + 1):
+        if period > 1:
+            rev *= 1 + float(revenue_growth) / 100
+            exp *= 1 + float(expense_growth) / 100
+        operating = rev - exp
+        factor = 1 / ((1 + rate) ** period)
+        discounted = operating * factor
+        cumulative += operating
+        cumulative_discounted += discounted
+        operating_flows.append(operating)
+        rows.append({
+            "Period": period, "Year": int(start_year) + period - 1,
+            "Revenue": rev, "Expenses": exp, "Operating Cash Flow": operating,
+            "Initial Investment": 0.0, "Net Project Cash Flow": operating,
+            "Discount Factor": factor, "Discounted Cash Flow": discounted,
+            "Cumulative Cash Flow": cumulative,
+            "Cumulative Discounted Cash Flow": cumulative_discounted
+        })
+    return pd.DataFrame(rows), operating_flows
+
+def operating_break_even(annual_revenue, annual_expenses):
+    """Break-even revenue assuming entered expenses are the cost base."""
+    revenue, expenses = float(annual_revenue), float(annual_expenses)
+    margin = (revenue - expenses) / revenue if revenue > 0 else None
+    return expenses, margin
 
 def style_chart(fig):
     fig.update_layout(
@@ -688,7 +759,8 @@ elif page == "Business Feasibility":
             st.error("Initial investment must be greater than zero.")
         else:
             result = feasibility_metrics(
-                investment, revenue, expenses, discount, years
+                investment, revenue, expenses, discount, years,
+                growth, 0
             )
             project_npv, irr, pi, payback, annual_profit = result
 
@@ -712,6 +784,17 @@ elif page == "Business Feasibility":
                 f"{payback:.2f} years" if payback is not None else "N/A"
             )
             st.metric("Estimated Annual Operating Profit", money(annual_profit))
+            be_revenue, op_margin = operating_break_even(revenue, expenses)
+            be1, be2 = st.columns(2)
+            be1.metric("Operating Break-Even Revenue / Year", money(be_revenue))
+            be2.metric(
+                "Operating Margin",
+                f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A"
+            )
+            st.caption(
+                "Break-even treats entered annual expenses as the cost threshold "
+                "to cover; fixed and variable costs are not separated."
+            )
 
             if project_npv > 0 and irr is not None and irr * 100 > discount:
                 st.success("The project passes these selected financial tests.")
@@ -722,8 +805,9 @@ elif page == "Business Feasibility":
                 )
 
             st.caption(
-                "NPV and IRR use a simplified constant annual operating cash flow. "
-                "Taxes, working capital, depreciation and terminal value are not included."
+                "NPV and IRR apply the saved annual revenue-growth assumption while "
+                "holding annual expenses constant. Taxes, working capital, depreciation, "
+                "financing structure and terminal value are not included."
             )
 
     st.divider()
@@ -753,40 +837,80 @@ elif page == "Cash Flow Forecast":
             "Forecast starting year", min_value=2020,
             max_value=2100, value=date.today().year
         )
-        periods = st.slider("Forecast periods", 1, 15, int(project["duration"]))
-        growth_rate = st.slider(
-            "Revenue growth assumption (%)", 0, 50,
-            int(project["growth"])
+        periods = st.slider(
+            "Forecast periods", 1, 20, max(1, min(20, int(project["duration"])))
         )
-        expense_growth = st.slider("Expense growth assumption (%)", 0, 50, 5)
+        growth_rate = st.slider(
+            "Revenue growth assumption (%)", -50, 100,
+            max(-50, min(100, int(project["growth"])))
+        )
+        expense_growth = st.slider("Expense growth assumption (%)", -50, 100, 5)
 
-        forecast_rows = []
-        revenue = float(project["revenue"])
-        expense = float(project["expenses"])
+        forecast, operating_flows = build_cashflow_schedule(
+            project["investment"], project["revenue"], project["expenses"],
+            growth_rate, expense_growth, project["discount_rate"],
+            periods, int(start_year)
+        )
+        forecast_npv = float(forecast["Discounted Cash Flow"].sum())
+        forecast_irr = calculate_irr(
+            [-float(project["investment"])] + operating_flows
+        )
+        discounted_pb = discounted_payback_period(
+            project["investment"], operating_flows, project["discount_rate"]
+        )
+        simple_pb = None
+        running_cash = -float(project["investment"])
+        for period, cashflow in enumerate(operating_flows, start=1):
+            previous_cash = running_cash
+            running_cash += cashflow
+            if running_cash >= 0 and cashflow > 0:
+                simple_pb = period - 1 + (-previous_cash / cashflow)
+                break
 
-        for year in range(periods):
-            if year > 0:
-                revenue *= 1 + growth_rate / 100
-                expense *= 1 + expense_growth / 100
-            forecast_rows.append({
-                "Year": int(start_year) + year,
-                "Revenue": revenue,
-                "Expenses": expense,
-                "Net Cash Flow": revenue - expense
-            })
-
-        forecast = pd.DataFrame(forecast_rows)
         forecast_display = display_frame(
-            forecast, ["Revenue", "Expenses", "Net Cash Flow"]
+            forecast, [
+                "Revenue", "Expenses", "Operating Cash Flow",
+                "Initial Investment", "Net Project Cash Flow",
+                "Discounted Cash Flow", "Cumulative Cash Flow",
+                "Cumulative Discounted Cash Flow"
+            ]
         )
         st.dataframe(
             forecast_display.style.format({
-                "Revenue": "{:,.2f}",
-                "Expenses": "{:,.2f}",
-                "Net Cash Flow": "{:,.2f}"
+                col: "{:,.2f}" for col in forecast_display.columns
+                if col not in ["Period", "Year"]
             }),
             use_container_width=True,
             hide_index=True
+        )
+
+        st.markdown("#### Forecast Appraisal")
+        f1, f2, f3, f4 = st.columns(4)
+        f1.metric("Forecast NPV", money(forecast_npv))
+        f2.metric(
+            "Forecast IRR",
+            f"{forecast_irr * 100:.2f}%" if forecast_irr is not None else "N/A"
+        )
+        f3.metric(
+            "Simple Payback",
+            f"{simple_pb:.2f} years" if simple_pb is not None else "Not recovered"
+        )
+        f4.metric(
+            "Discounted Payback",
+            f"{discounted_pb:.2f} years" if discounted_pb is not None else "Not recovered"
+        )
+        be_revenue, op_margin = operating_break_even(
+            project["revenue"], project["expenses"]
+        )
+        b1, b2 = st.columns(2)
+        b1.metric("Operating Break-Even Revenue / Year", money(be_revenue))
+        b2.metric(
+            "Operating Margin",
+            f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A"
+        )
+        st.caption(
+            "Break-even assumes the entered annual expenses are the cost threshold "
+            "to cover. Fixed and variable costs are not separately modelled."
         )
 
         fig = go.Figure()
@@ -799,19 +923,44 @@ elif page == "Cash Flow Forecast":
             name="Expenses", mode="lines+markers"
         ))
         fig.add_trace(go.Bar(
-            x=forecast_display["Year"], y=forecast_display["Net Cash Flow"],
-            name="Net Cash Flow", opacity=0.45
+            x=forecast_display["Year"], y=forecast_display["Net Project Cash Flow"],
+            name="Net Project Cash Flow", opacity=0.45
         ))
         fig.update_layout(title=f"Projected Cash Flow ({selected_currency})")
         st.plotly_chart(style_chart(fig), use_container_width=True)
 
-        st.metric("Total Forecast Net Cash Flow", money(forecast["Net Cash Flow"].sum()))
+        recovery_display = display_frame(
+            forecast,
+            ["Cumulative Cash Flow", "Cumulative Discounted Cash Flow"]
+        )
+        recovery_fig = go.Figure()
+        recovery_fig.add_trace(go.Scatter(
+            x=forecast["Period"], y=recovery_display["Cumulative Cash Flow"],
+            name="Cumulative Cash Flow", mode="lines+markers"
+        ))
+        recovery_fig.add_trace(go.Scatter(
+            x=forecast["Period"],
+            y=recovery_display["Cumulative Discounted Cash Flow"],
+            name="Cumulative Discounted Cash Flow", mode="lines+markers"
+        ))
+        recovery_fig.add_hline(y=0, line_dash="dash")
+        recovery_fig.update_layout(
+            title=f"Investment Recovery Profile ({selected_currency})",
+            xaxis_title="Period"
+        )
+        st.plotly_chart(style_chart(recovery_fig), use_container_width=True)
+
+        st.metric(
+            "Total Forecast Operating Cash Flow",
+            money(sum(operating_flows))
+        )
         csv_forecast = forecast_display.copy()
+        csv_forecast["Discount Factor"] = forecast["Discount Factor"]
         csv_forecast["Currency"] = selected_currency
         st.download_button(
             "Download Forecast CSV",
             csv_forecast.to_csv(index=False).encode("utf-8"),
-            file_name="quantinvest_cashflow_forecast.csv",
+            file_name="quantinvest_detailed_cashflow_forecast.csv",
             mime="text/csv"
         )
 
@@ -910,19 +1059,60 @@ elif page == "Investment Comparison":
                 comparison["revenue"] - comparison["expenses"]
             )
             comparison["NPV"] = comparison.apply(
-                lambda r: npv(
-                    r["discount_rate"] / 100,
-                    [-r["investment"]] +
-                    [r["revenue"] - r["expenses"]] * int(r["duration"])
-                ), axis=1
+                lambda r: feasibility_metrics(
+                    r["investment"], r["revenue"], r["expenses"],
+                    r["discount_rate"], int(r["duration"]),
+                    r["growth"], 0
+                )[0], axis=1
             )
             comparison["Profitability Index"] = (
                 comparison["NPV"] + comparison["investment"]
-            ) / comparison["investment"]
+            ) / comparison["investment"].replace(0, np.nan)
+            comparison["IRR"] = comparison.apply(
+                lambda r: calculate_irr(
+                    [-float(r["investment"])] + build_cashflow_schedule(
+                        r["investment"], r["revenue"], r["expenses"],
+                        r["growth"], 0, r["discount_rate"],
+                        int(r["duration"]), 1
+                    )[1]
+                ), axis=1
+            )
+            comparison["Simple Payback"] = comparison.apply(
+                lambda r: (
+                    feasibility_metrics(
+                        r["investment"], r["revenue"], r["expenses"],
+                        r["discount_rate"], int(r["duration"]),
+                        r["growth"], 0
+                    )[3]
+                ), axis=1
+            )
+            comparison["Discounted Payback"] = comparison.apply(
+                lambda r: discounted_payback_period(
+                    r["investment"],
+                    build_cashflow_schedule(
+                        r["investment"], r["revenue"], r["expenses"],
+                        r["growth"], 0, r["discount_rate"],
+                        int(r["duration"]), 1
+                    )[1],
+                    r["discount_rate"]
+                ), axis=1
+            )
+            comparison["Break-Even Revenue"] = comparison["expenses"]
+            comparison["Operating Margin"] = comparison.apply(
+                lambda r: (
+                    (r["revenue"] - r["expenses"]) / r["revenue"]
+                    if r["revenue"] > 0 else np.nan
+                ), axis=1
+            )
+            comparison["NPV Rank"] = comparison["NPV"].rank(
+                ascending=False, method="min"
+            ).astype(int)
 
             display = comparison[[
                 "name", "investment", "revenue", "expenses",
-                "Annual Profit", "NPV", "Profitability Index"
+                "Annual Profit", "NPV", "IRR", "Profitability Index",
+                "Simple Payback", "Discounted Payback",
+                "Break-Even Revenue", "Operating Margin", "NPV Rank"
             ]].copy()
 
             for col in [
@@ -932,13 +1122,32 @@ elif page == "Investment Comparison":
 
             display["Profitability Index"] = comparison[
                 "Profitability Index"
-            ].map(lambda x: f"{x:.2f}")
+            ].map(lambda x: f"{x:.2f}" if pd.notna(x) else "N/A")
+            display["IRR"] = comparison["IRR"].map(
+                lambda x: f"{x * 100:.2f}%" if pd.notna(x) else "N/A"
+            )
+            for col in ["Simple Payback", "Discounted Payback"]:
+                display[col] = comparison[col].map(
+                    lambda x: f"{x:.2f} years" if pd.notna(x) else "Not recovered"
+                )
+            display["Break-Even Revenue"] = comparison[
+                "Break-Even Revenue"
+            ].apply(money)
+            display["Operating Margin"] = comparison["Operating Margin"].map(
+                lambda x: f"{x * 100:.2f}%" if pd.notna(x) else "N/A"
+            )
 
             st.dataframe(display, use_container_width=True, hide_index=True)
+            st.caption(
+                "Comparison uses each project's saved revenue-growth assumption and "
+                "holds annual expenses constant. Break-even revenue assumes annual "
+                "expenses are the cost threshold."
+            )
 
             comparison_display = display_frame(
                 comparison,
-                ["investment", "revenue", "expenses", "Annual Profit", "NPV"]
+                ["investment", "revenue", "expenses", "Annual Profit", "NPV",
+                 "Break-Even Revenue"]
             )
             fig = px.bar(
                 comparison_display, x="name", y="NPV", color="name",
@@ -947,6 +1156,8 @@ elif page == "Investment Comparison":
             st.plotly_chart(style_chart(fig), use_container_width=True)
 
             csv_comparison = comparison_display.copy()
+            csv_comparison["IRR (%)"] = comparison["IRR"] * 100
+            csv_comparison["Operating Margin (%)"] = comparison["Operating Margin"] * 100
             csv_comparison["Currency"] = selected_currency
             st.download_button(
                 "Download Comparison Report (CSV)",
@@ -986,6 +1197,8 @@ elif page == "Portfolio Management":
         c_base = to_base(current, selected_currency)
         if not asset.strip():
             st.error("Enter an asset name.")
+        elif quantity <= 0 or purchase <= 0 or current <= 0:
+            st.error("Quantity, purchase price and current price must be greater than zero.")
         elif p_base is None or c_base is None:
             st.error("Exchange rate unavailable. Asset was not saved.")
         else:
@@ -1178,7 +1391,16 @@ elif page == "Financial Reports":
             years = max(1, int(row["duration"]))
             discount = float(row["discount_rate"])
             project_npv, irr, pi, payback, annual_profit = feasibility_metrics(
-                investment, revenue, expenses, discount, years
+                investment, revenue, expenses, discount, years,
+                float(row["growth"]), 0
+            )
+            discounted_pb = discounted_payback_period(
+                investment,
+                build_cashflow_schedule(
+                    investment, revenue, expenses, float(row["growth"]), 0,
+                    discount, years, 1
+                )[1],
+                discount
             )
             appraisal_rows.append({
                 "Project": row["name"],
@@ -1191,6 +1413,10 @@ elif page == "Financial Reports":
                 "IRR": f"{irr * 100:.2f}%" if irr is not None else "N/A",
                 "Profitability Index": f"{pi:.2f}",
                 "Payback (years)": f"{payback:.2f}" if payback is not None else "N/A",
+                "Discounted Payback (years)": (
+                    f"{discounted_pb:.2f}" if discounted_pb is not None else "Not recovered"
+                ),
+                "Break-Even Revenue": money(expenses),
                 "Duration (years)": years
             })
         appraisal_df = pd.DataFrame(appraisal_rows)
@@ -1346,22 +1572,33 @@ elif page == "Financial Reports":
                 exp = float(row["expenses"])
                 yrs = max(1, int(row["duration"]))
                 n, irr, pi, pb, profit = feasibility_metrics(
-                    inv, rev, exp, float(row["discount_rate"]), yrs
+                    inv, rev, exp, float(row["discount_rate"]), yrs,
+                    float(row["growth"]), 0
+                )
+                discounted_pb = discounted_payback_period(
+                    inv,
+                    build_cashflow_schedule(
+                        inv, rev, exp, float(row["growth"]), 0,
+                        float(row["discount_rate"]), yrs, 1
+                    )[1],
+                    float(row["discount_rate"])
                 )
                 project_rows.append([
                     str(row["name"]), str(row["industry"]),
                     money(inv), money(rev), money(exp), money(n),
                     f"{irr*100:.1f}%" if irr is not None else "N/A",
-                    f"{pi:.2f}", f"{pb:.2f}" if pb is not None else "N/A"
+                    f"{pi:.2f}", f"{pb:.2f}" if pb is not None else "N/A",
+                    f"{discounted_pb:.2f}" if discounted_pb is not None else "N/A",
+                    money(exp)
                 ])
             if not project_rows:
-                project_rows = [["No project data", "-", "-", "-", "-", "-", "-", "-", "-"]]
+                project_rows = [["No project data", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
             add_pdf_table(
                 "Project Appraisal",
                 ["Project", "Industry", "Investment", "Revenue", "Expenses",
-                 "NPV", "IRR", "PI", "Payback"],
+                 "NPV", "IRR", "PI", "Payback", "Disc. Payback", "Break-Even"],
                 project_rows,
-                [42*mm, 25*mm, 29*mm, 29*mm, 29*mm, 29*mm, 16*mm, 14*mm, 20*mm]
+                [34*mm, 20*mm, 25*mm, 25*mm, 25*mm, 25*mm, 13*mm, 12*mm, 16*mm, 18*mm, 25*mm]
             )
 
             portfolio_rows = []
@@ -1406,8 +1643,10 @@ elif page == "Financial Reports":
             ))
             story.append(Paragraph(
                 "Project NPV and IRR use a simplified model with an initial investment "
-                "followed by constant annual operating cash flows based on revenue less "
-                "expenses. Taxes, working capital, depreciation, financing structure, "
+                "followed by annual operating cash flows based on the saved revenue-growth "
+                "assumption and constant expenses. Discounted payback is calculated from "
+                "discounted forecast inflows. Break-even revenue treats annual expenses "
+                "as the operating cost threshold. Taxes, working capital, depreciation, financing structure, "
                 "terminal value and irregular cash-flow timing are not included unless "
                 "entered separately. Portfolio values are based on user-entered quantities "
                 "and prices. Currency conversions use the exchange-rate feed available "
@@ -1435,7 +1674,9 @@ elif page == "Financial Reports":
             file_name="quantinvest_financial_intelligence_report.pdf",
             mime="application/pdf",
             type="primary",
-            key="download_generated_pdf_report"
+            key="download_generated_pdf_report",
+            on_click="ignore",
+            use_container_width=True
         )
 
 # ============================================================
